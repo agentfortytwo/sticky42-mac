@@ -1,0 +1,50 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build and test (macOS)
+    runs-on: macos-15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Run unit tests
+        run: >
+          xcodebuild test
+          -project Sticky42.xcodeproj
+          -scheme Sticky42
+          -destination 'platform=macOS,arch=arm64'
+          CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Release (Universal Binary, unsigned)
+        run: >
+          xcodebuild build
+          -project Sticky42.xcodeproj
+          -scheme Sticky42
+          -configuration Release
+          -derivedDataPath build
+          ARCHS="arm64 x86_64"
+          ONLY_ACTIVE_ARCH=NO
+          CODE_SIGNING_ALLOWED=NO
+
+      - name: Package app as ZIP
+        run: >
+          ditto -c -k --keepParent
+          build/Build/Products/Release/Sticky42.app
+          Sticky42-mac.zip
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sticky42-mac
+          path: Sticky42-mac.zip
+          if-no-files-found: error
