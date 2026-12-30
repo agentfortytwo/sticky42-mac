@@ -1,0 +1,325 @@
+import AppKit
+import SwiftUI
+
+/// Overview window: search and manage all stickies, change the
+/// shortcuts and the launch-at-login setting, and see About info.
+struct OverviewView: View {
+    @ObservedObject var store: StickyStore
+    @ObservedObject var controller: AppController
+
+    @State private var searchText = ""
+    @State private var recordingTarget: ShortcutTarget?
+    @State private var shortcutMessage: String?
+
+    enum ShortcutTarget {
+        case newSticky
+        case fromClipboard
+    }
+
+    private var filteredStickies: [Sticky] {
+        let sorted = store.stickies.sorted { $0.modifiedAt > $1.modifiedAt }
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return sorted }
+        return sorted.filter {
+            $0.text.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let warning = store.storageWarning {
+                    warningBanner(warning) {
+                        store.dismissStorageWarning()
+                    }
+                }
+                if let warning = store.hotKeyWarning {
+                    warningBanner(warning) {
+                        store.hotKeyWarning = nil
+                    }
+                }
+
+                stickiesSection
+                Divider()
+                settingsSection
+                Divider()
+                aboutSection
+            }
+            .padding(20)
+        }
+        .frame(minWidth: 460, minHeight: 560)
+    }
+
+    // MARK: - Stickies
+
+    private var stickiesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Stickies")
+                    .font(.title2)
+                    .fontWeight(.semibold)
+                Spacer()
+                Button("New Sticky") { controller.createSticky() }
+                Button("Hide All") { controller.setAllVisible(false) }
+                Button("Show All") { controller.setAllVisible(true) }
+            }
+
+            TextField("Search stickies", text: $searchText)
+                .textFieldStyle(.roundedBorder)
+
+            if filteredStickies.isEmpty {
+                Text(store.stickies.isEmpty
+                    ? "No stickies yet. Press \(store.settings.newStickyShortcut.displayString) anywhere to create one."
+                    : "No stickies match your search.")
+                    .foregroundColor(.secondary)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(filteredStickies) { sticky in
+                    stickyRow(sticky)
+                }
+            }
+        }
+    }
+
+    private func stickyRow(_ sticky: Sticky) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Color(
+                    red: sticky.color.bodyRGB.red,
+                    green: sticky.color.bodyRGB.green,
+                    blue: sticky.color.bodyRGB.blue
+                ))
+                .overlay(Circle().stroke(Color.secondary.opacity(0.4)))
+                .frame(width: 14, height: 14)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sticky.title)
+                    .lineLimit(1)
+                Text(sticky.isVisible ? "Visible" : "Hidden")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            Button {
+                controller.toggleVisible(id: sticky.id)
+            } label: {
+                Image(systemName: sticky.isVisible ? "eye.slash" : "eye")
+            }
+            .help(sticky.isVisible ? "Hide sticky" : "Show sticky")
+
+            Button {
+                controller.requestDelete(id: sticky.id)
+            } label: {
+                Image(systemName: "trash")
+            }
+            .help("Delete sticky")
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Settings
+
+    private var settingsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Settings")
+                .font(.title2)
+                .fontWeight(.semibold)
+
+            shortcutRow(
+                title: "New sticky",
+                shortcut: store.settings.newStickyShortcut,
+                target: .newSticky
+            )
+            shortcutRow(
+                title: "New sticky from clipboard",
+                shortcut: store.settings.fromClipboardShortcut,
+                target: .fromClipboard
+            )
+
+            if let message = shortcutMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
+
+            Text("Select text in any app, then right-click and choose "
+                + "Services → Create Sticky42 Note to turn the selection "
+                + "into a sticky. You can also assign it a shortcut in "
+                + "System Settings → Keyboard → Keyboard Shortcuts → Services.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            Toggle(
+                "Launch Sticky42 at login",
+                isOn: Binding(
+                    get: { controller.launchAtLoginEnabled },
+                    set: { controller.setLaunchAtLogin($0) }
+                )
+            )
+        }
+    }
+
+    private func shortcutRow(
+        title: String,
+        shortcut: Shortcut,
+        target: ShortcutTarget
+    ) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            ShortcutRecorderButton(
+                shortcut: shortcut,
+                isRecording: recordingTarget == target,
+                onStartRecording: {
+                    shortcutMessage = nil
+                    recordingTarget = target
+                },
+                onRecord: { candidate in
+                    recordingTarget = nil
+                    applyShortcut(candidate, target: target)
+                },
+                onCancel: {
+                    recordingTarget = nil
+                }
+            )
+        }
+    }
+
+    private func applyShortcut(_ candidate: Shortcut, target: ShortcutTarget) {
+        var settings = store.settings
+        let other = target == .newSticky
+            ? settings.fromClipboardShortcut
+            : settings.newStickyShortcut
+        switch ShortcutValidation.validate(candidate: candidate, other: other) {
+        case .ok:
+            if target == .newSticky {
+                settings.newStickyShortcut = candidate
+            } else {
+                settings.fromClipboardShortcut = candidate
+            }
+            controller.applySettings(settings)
+            shortcutMessage = nil
+        case .missingModifier:
+            shortcutMessage =
+                "A shortcut needs Control, Option or Command. Nothing was changed."
+        case .conflictsWithOther:
+            shortcutMessage =
+                "That shortcut is already used for the other action. Nothing was changed."
+        }
+    }
+
+    // MARK: - About
+
+    private var aboutSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("About Sticky42")
+                .font(.title2)
+                .fontWeight(.semibold)
+
+            Text(BuildInfo.displayString)
+                .foregroundColor(.secondary)
+
+            Text("Simple sticky notes that stay on your Mac. "
+                + "No account, no cloud, no tracking.")
+                .foregroundColor(.secondary)
+
+            HStack(spacing: 16) {
+                linkButton("agentfortytwo.com", "https://agentfortytwo.com")
+                linkButton(
+                    "Privacy Policy",
+                    "https://github.com/agentfortytwo/sticky42-mac/blob/main/PRIVACY.md"
+                )
+                linkButton(
+                    "Support",
+                    "https://github.com/agentfortytwo/sticky42-mac/issues"
+                )
+            }
+
+            Text("© 2026 AgentFortyTwo. All rights reserved.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private func linkButton(_ title: String, _ urlString: String) -> some View {
+        Button(title) {
+            if let url = URL(string: urlString) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        .buttonStyle(.link)
+    }
+
+    private func warningBanner(
+        _ message: String,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+            Text(message)
+                .font(.callout)
+            Spacer()
+            Button("Dismiss", action: onDismiss)
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12))
+        .cornerRadius(8)
+    }
+}
+
+/// A button that records the next key combination pressed.
+struct ShortcutRecorderButton: View {
+    var shortcut: Shortcut
+    var isRecording: Bool
+    var onStartRecording: () -> Void
+    var onRecord: (Shortcut) -> Void
+    var onCancel: () -> Void
+
+    @State private var monitor: Any?
+
+    var body: some View {
+        Button(isRecording ? "Press shortcut… (Esc cancels)" : shortcut.displayString) {
+            if !isRecording {
+                onStartRecording()
+                startMonitor()
+            }
+        }
+        .frame(minWidth: 170)
+        .onDisappear { stopMonitor() }
+    }
+
+    private func startMonitor() {
+        stopMonitor()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape
+                stopMonitor()
+                onCancel()
+                return nil
+            }
+            let flags = event.modifierFlags
+            var modifiers: UInt32 = 0
+            if flags.contains(.control) { modifiers |= Shortcut.controlModifier }
+            if flags.contains(.option) { modifiers |= Shortcut.optionModifier }
+            if flags.contains(.shift) { modifiers |= Shortcut.shiftModifier }
+            if flags.contains(.command) { modifiers |= Shortcut.commandModifier }
+            let candidate = Shortcut(
+                keyCode: UInt32(event.keyCode),
+                modifiers: modifiers
+            )
+            stopMonitor()
+            onRecord(candidate)
+            return nil
+        }
+    }
+
+    private func stopMonitor() {
+        if let monitor = monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+}

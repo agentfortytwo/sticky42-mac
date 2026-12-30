@@ -1,0 +1,12 @@
+// Shared signing configuration.
+//
+// The development team deliberately does NOT live in this repository:
+// Xcode writes a team picked in Signing & Capabilities into
+// project.pbxproj, and the next pull overwrites it again. Instead each
+// developer keeps the team in Config/LocalSigning.xcconfig, which is
+// git-ignored and therefore survives every pull. See
+// Config/LocalSigning.xcconfig.example.
+//
+// The include is optional: CI and fresh checkouts build without a team
+// (simulator, code signing disabled) exactly as before.
+#include? "LocalSigning.xcconfig"

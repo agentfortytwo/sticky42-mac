@@ -1,0 +1,15 @@
+# Xcode
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcworkspace/xcshareddata/swiftpm/
+
+# Local signing: contains the developer's Team ID, never commit it.
+Config/LocalSigning.xcconfig
+
+# Generated app icon PNGs (Scripts/generate_app_icon.py)
+Sticky42/Resources/Assets.xcassets/AppIcon.appiconset/*.png
+
+# macOS
+.DS_Store

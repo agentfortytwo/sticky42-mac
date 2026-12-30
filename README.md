@@ -1,0 +1,59 @@
+# Sticky42 for Mac
+
+Simple sticky notes for macOS. Radically simple, plain text only,
+and everything stays on your Mac: no account, no cloud, no tracking.
+
+Sticky42 is also available for Windows:
+[Sticky42 in the Microsoft Store](https://apps.microsoft.com/detail/9n81dgmqbzqt)
+
+<!-- Screenshots coming soon. -->
+
+## Features
+
+- Create a sticky from anywhere with **Control-Option-N**
+  (customizable), or from your clipboard with **Control-Option-V**.
+- Select text in any app, right-click, and choose
+  **Services → Create Sticky42 Note** to turn the selection into a
+  sticky. You can assign that service its own shortcut in
+  System Settings → Keyboard → Keyboard Shortcuts → Services.
+- Seven muted colors, plain text with clickable links
+  (Command-click opens a link).
+- Pin a sticky to keep it always on top, even over full-screen apps.
+- The X only hides a sticky; deletion is explicit and asks first.
+- Hide all / show all, an overview with search, and stickies that
+  remember their position, size, color and pin state across restarts.
+- Lives in the menu bar, optionally launches at login.
+- Local storage only. Nothing leaves your Mac.
+
+Deliberately not included: sync, Markdown, images, reminders, AI.
+Sticky42 does one thing and stays out of the way.
+
+## Requirements
+
+- macOS 14 Sonoma or later
+- Apple Silicon or Intel (Universal Binary)
+
+## Building
+
+Open `Sticky42.xcodeproj` in Xcode and press Play. To sign with your
+own team, copy `Config/LocalSigning.xcconfig.example` to
+`Config/LocalSigning.xcconfig` and put your Team ID in it once; the
+file is git-ignored and survives every pull. Please do not pick the
+team in Signing & Capabilities afterwards, Xcode would write it into
+the project file.
+
+The app icon is generated from `Scripts/generate_app_icon.py` during
+the build; the generated PNGs are not committed.
+
+## Privacy
+
+See [PRIVACY.md](PRIVACY.md). Short version: Sticky42 stores your
+stickies in a local file on your Mac and makes no network requests.
+
+## Support
+
+Questions and bug reports: [GitHub Issues](https://github.com/agentfortytwo/sticky42-mac/issues)
+
+## License
+
+© 2026 AgentFortyTwo. All rights reserved.
