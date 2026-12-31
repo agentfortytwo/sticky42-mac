@@ -17,7 +17,7 @@ enum BuildInfo {
             return stamped
         }
         return Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
-            as? String ?? "2"
+            as? String ?? "3"
     }
 
     static var commit: String {

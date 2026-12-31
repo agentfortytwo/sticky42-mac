@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -14,6 +15,8 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     private var stickyWindows: [UUID: NSWindow] = [:]
     private var overviewWindow: NSWindow?
     private var serviceProvider: ServiceProvider?
+    private var warningCancellable: AnyCancellable?
+    private var lastPresentedWarning: String?
 
     // MARK: - Launch
 
@@ -57,6 +60,69 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
                 showStickyWindow(for: sticky.id, focus: false)
             }
         }
+
+        presentWarningsDirectly()
+    }
+
+    /// Warnings must not hide in the overview, which the user may
+    /// never open: every new storage/save/shortcut warning is also
+    /// shown as an alert, once per distinct message.
+    private func presentWarningsDirectly() {
+        warningCancellable = Publishers.CombineLatest3(
+            store.$storageWarning,
+            store.$saveWarning,
+            store.$hotKeyWarning
+        )
+        .map { storage, save, hotKey in storage ?? save ?? hotKey }
+        .sink { [weak self] warning in
+            guard let self = self else { return }
+            guard let warning = warning else {
+                self.lastPresentedWarning = nil
+                return
+            }
+            guard warning != self.lastPresentedWarning else { return }
+            self.lastPresentedWarning = warning
+            DispatchQueue.main.async { [weak self] in
+                self?.showWarningAlert(warning)
+            }
+        }
+    }
+
+    private func showWarningAlert(_ warning: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Sticky42"
+        alert.informativeText = warning
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Open Overview")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn {
+            showOverview()
+        }
+    }
+
+    /// Quitting with changes that cannot be saved asks first
+    /// instead of silently losing them.
+    func applicationShouldTerminate() -> NSApplication.TerminateReply {
+        if store.saveNow() {
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Your changes could not be saved"
+        alert.informativeText = store.isSavingBlocked
+            ? "Saving is blocked to protect your existing sticky "
+                + "data, so changes from this run would be lost. "
+                + "Quit anyway?"
+            : "Sticky42 could not write its data file, so your "
+                + "latest changes would be lost. Quit anyway?"
+        alert.addButton(withTitle: "Quit Anyway")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons[1].keyEquivalent = "\u{1b}"
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+            ? .terminateNow
+            : .terminateCancel
     }
 
     func applicationWillTerminate() {
@@ -280,6 +346,21 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         return true
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        // Clicking away from the overview ends shortcut recording,
+        // so the global shortcuts resume and no key typed into a
+        // sticky is swallowed by the recorder.
+        guard let window = notification.object as? NSWindow,
+              window === overviewWindow else {
+            return
+        }
+        NotificationCenter.default.post(
+            name: Self.overviewWillCloseNotification,
+            object: nil
+        )
+        resumeHotKeys()
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               window === overviewWindow else {
@@ -325,6 +406,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     // MARK: - Overview
 
     @objc func showOverview() {
+        refreshLaunchAtLogin()
         if overviewWindow == nil {
             let view = OverviewView(store: store, controller: self)
             let window = NSWindow(
@@ -597,6 +679,13 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
                 DiagnosticLog.error("Launch-at-login register failed: \(error)")
             }
         }
+        launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
+    }
+
+    /// Re-reads the real launch-at-login state from the system, so
+    /// the toggle never shows a stale value after the user changed
+    /// it in System Settings while Sticky42 was running.
+    func refreshLaunchAtLogin() {
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
     }
 

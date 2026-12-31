@@ -20,6 +20,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.applicationDidFinishLaunching()
     }
 
+    func applicationShouldTerminate(
+        _ sender: NSApplication
+    ) -> NSApplication.TerminateReply {
+        controller?.applicationShouldTerminate() ?? .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         controller?.applicationWillTerminate()
     }

@@ -65,6 +65,34 @@ struct OverviewView: View {
         ) { _ in
             cancelRecording()
         }
+        // Leaving the overview window (clicking a sticky or another
+        // app) ends recording too: otherwise the global shortcuts
+        // stay paused and the next key typed into a sticky is
+        // swallowed by the recorder.
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSWindow.didResignKeyNotification
+            )
+        ) { _ in
+            cancelRecording()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSApplication.didResignActiveNotification
+            )
+        ) { _ in
+            cancelRecording()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSApplication.didBecomeActiveNotification
+            )
+        ) { _ in
+            controller.refreshLaunchAtLogin()
+        }
+        .onAppear {
+            controller.refreshLaunchAtLogin()
+        }
         .onDisappear {
             cancelRecording()
         }
@@ -256,6 +284,12 @@ struct OverviewView: View {
         case .conflictsWithOther:
             shortcutMessage =
                 "That shortcut is already used for the other action. Nothing was changed."
+        case .conflictsWithMenu:
+            shortcutMessage =
+                "\(candidate.displayString) is a menu shortcut (Copy, Paste, "
+                + "Undo, Quit, Close …). As a global shortcut it would "
+                + "block that everywhere, so it cannot be used. "
+                + "Nothing was changed."
         }
     }
 

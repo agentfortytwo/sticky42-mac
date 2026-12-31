@@ -7,9 +7,11 @@ import Foundation
 /// moved (or, failing that, copied) aside as a quarantined backup
 /// and the caller is told, so the data stays recoverable by hand.
 /// If even the quarantine is impossible, saving stays blocked for
-/// the whole run and the original file remains untouched. The same
-/// applies to a file written by a newer Sticky42 whose format
-/// version this build does not understand.
+/// the whole run and the original file remains untouched. A file
+/// written by a newer Sticky42 whose format version this build
+/// does not understand is never moved at all: it stays in place,
+/// saving stays blocked, and a newer Sticky42 finds the notes
+/// again exactly where they were.
 final class Storage {
     enum LoadResult {
         case loaded(StoreData)
@@ -17,16 +19,14 @@ final class Storage {
         /// The previous file was unreadable and has been quarantined
         /// at the given URL; the app starts empty and may save.
         case quarantinedCorruptFile(URL)
-        /// The previous file was written by a newer format version
-        /// and has been quarantined at the given URL; the app starts
-        /// empty and may save.
-        case quarantinedUnsupportedVersion(version: Int, backup: URL)
         /// The previous file could neither be read nor quarantined.
         /// Saving is blocked so it is not overwritten.
         case unreadableFileBlocked
-        /// The previous file uses a newer format version and could
-        /// not be quarantined. Saving is blocked so it is not
-        /// overwritten.
+        /// The previous file uses a newer format version. It stays
+        /// exactly where it is and saving is blocked, so going back
+        /// to an older Sticky42 never moves the notes aside or
+        /// replaces them with a fresh empty file; updating Sticky42
+        /// finds them again.
         case unsupportedVersionBlocked(version: Int)
     }
 
@@ -70,12 +70,6 @@ final class Storage {
                     "Store file format version \(version) is newer than "
                         + "supported \(StoreData.currentVersion)"
                 )
-                if let backup = quarantineCorruptFile() {
-                    return .quarantinedUnsupportedVersion(
-                        version: version,
-                        backup: backup
-                    )
-                }
                 isSavingBlocked = true
                 return .unsupportedVersionBlocked(version: version)
             }

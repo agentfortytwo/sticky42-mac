@@ -24,6 +24,7 @@ struct StickyTextView: NSViewRepresentable {
         }
         textView.delegate = context.coordinator
         textView.string = text
+        context.coordinator.lastKnownText = text
         context.coordinator.applyLinkAttributes(to: textView)
 
         if focusOnAppear {
@@ -43,6 +44,7 @@ struct StickyTextView: NSViewRepresentable {
         if textView.string != text {
             let selection = textView.selectedRange()
             textView.string = text
+            context.coordinator.lastKnownText = text
             context.coordinator.applyLinkAttributes(to: textView)
             let length = (text as NSString).length
             let location = min(selection.location, length)
@@ -133,6 +135,13 @@ struct StickyTextView: NSViewRepresentable {
         /// rewriting attributes mid-composition can break it.
         private var formattingPending = false
 
+        /// The text before the current edit. Diffing old against new
+        /// finds the actually changed range, which the cursor
+        /// position alone cannot: pasting several paragraphs changes
+        /// text far from the cursor, and splitting a link with
+        /// Return changes the paragraph before the cursor too.
+        var lastKnownText = ""
+
         init(text: Binding<String>) {
             self.text = text
         }
@@ -147,7 +156,12 @@ struct StickyTextView: NSViewRepresentable {
                 return
             }
             formattingPending = false
-            applyLinkAttributes(to: textView, in: editedRange(of: textView))
+            let range = Self.editedRange(
+                old: lastKnownText,
+                new: textView.string
+            )
+            lastKnownText = textView.string
+            applyLinkAttributes(to: textView, in: range)
         }
 
         /// Called when a composition ends without a further text
@@ -159,7 +173,12 @@ struct StickyTextView: NSViewRepresentable {
                 return
             }
             formattingPending = false
-            applyLinkAttributes(to: textView, in: editedRange(of: textView))
+            let range = Self.editedRange(
+                old: lastKnownText,
+                new: textView.string
+            )
+            lastKnownText = textView.string
+            applyLinkAttributes(to: textView, in: range)
         }
 
         func textView(
@@ -178,19 +197,49 @@ struct StickyTextView: NSViewRepresentable {
             return false
         }
 
-        /// The paragraph around the cursor. Links never span a
-        /// newline, so re-formatting that paragraph after an edit is
-        /// enough; the whole text is only formatted on load and on
-        /// external changes.
-        private func editedRange(of textView: NSTextView) -> NSRange {
-            let nsText = textView.string as NSString
-            let location = min(
-                textView.selectedRange().location,
-                nsText.length
+        /// The paragraphs touched by an edit, found by diffing the
+        /// old and new text (common prefix/suffix). The changed
+        /// range is widened by one character on each side before
+        /// expanding to whole paragraphs, so splitting a link with
+        /// Return re-formats the front half as well instead of
+        /// leaving a stale link attribute on it, and pasting text
+        /// with several paragraphs formats every pasted paragraph,
+        /// not only the one at the cursor.
+        static func editedRange(old: String, new: String) -> NSRange {
+            let oldText = old as NSString
+            let newText = new as NSString
+            var prefix = 0
+            let maxPrefix = min(oldText.length, newText.length)
+            while prefix < maxPrefix,
+                  oldText.character(at: prefix)
+                    == newText.character(at: prefix) {
+                prefix += 1
+            }
+            var suffix = 0
+            let maxSuffix = min(
+                oldText.length - prefix,
+                newText.length - prefix
             )
-            return nsText.paragraphRange(
-                for: NSRange(location: location, length: 0)
+            while suffix < maxSuffix,
+                  oldText.character(at: oldText.length - 1 - suffix)
+                    == newText.character(at: newText.length - 1 - suffix) {
+                suffix += 1
+            }
+            let changed = NSRange(
+                location: prefix,
+                length: newText.length - prefix - suffix
             )
+            let widened = NSRange(
+                location: max(0, changed.location - 1),
+                length: min(
+                    newText.length,
+                    changed.location + changed.length + 1
+                ) - max(0, changed.location - 1)
+            )
+            guard newText.length > 0 else {
+                return NSRange(location: 0, length: 0)
+            }
+            return newText.paragraphRange(for: widened)
         }
 
         /// Applies the base font/colour and link attributes. With no

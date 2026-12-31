@@ -163,12 +163,37 @@ enum ShortcutValidation {
         case ok
         case missingModifier
         case conflictsWithOther
+        case conflictsWithMenu
+    }
+
+    /// Combinations the main menu already uses (Command-C/V/X/Z/A,
+    /// Command-Shift-Z for Redo, Command-Q, Command-W). Registering
+    /// one of them as a global shortcut would capture it system-wide
+    /// and break Copy/Paste/Undo/Quit/Close everywhere, so they are
+    /// rejected as global shortcuts. Adding Control or Option makes
+    /// a combination fine again.
+    static func isReservedMenuShortcut(_ shortcut: Shortcut) -> Bool {
+        // ANSI virtual key codes: A, C, Q, V, W, X, Z.
+        let menuKeyCodes: Set<UInt32> = [0, 8, 12, 9, 13, 7, 6]
+        guard menuKeyCodes.contains(shortcut.keyCode) else {
+            return false
+        }
+        if shortcut.modifiers == Shortcut.commandModifier {
+            return true
+        }
+        // Redo is Command-Shift-Z.
+        return shortcut.keyCode == 6
+            && shortcut.modifiers
+                == Shortcut.commandModifier | Shortcut.shiftModifier
     }
 
     /// Validates a candidate shortcut against the other configured one.
     static func validate(candidate: Shortcut, other: Shortcut) -> Result {
         if !candidate.hasRequiredModifier {
             return .missingModifier
+        }
+        if isReservedMenuShortcut(candidate) {
+            return .conflictsWithMenu
         }
         if candidate == other {
             return .conflictsWithOther

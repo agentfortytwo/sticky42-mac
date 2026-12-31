@@ -221,46 +221,29 @@ final class StorageSafetyTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: storage.fileURL), garbage)
     }
 
-    /// A newer format version is quarantined, never loaded or
-    /// overwritten, and saving a fresh file works afterwards.
-    func testUnsupportedVersionIsQuarantined() throws {
+    /// A newer format version stays exactly where it is: going
+    /// back to an older Sticky42 must not move the notes aside or
+    /// replace them with a fresh empty file. Saving is blocked and
+    /// the file is untouched, so updating finds the notes again.
+    func testUnsupportedVersionStaysInPlaceAndBlocksSaving() throws {
         let storage = Storage(directory: directory)
         let future = try writeStore(
             version: StoreData.currentVersion + 1,
             to: storage
         )
 
-        guard case .quarantinedUnsupportedVersion(let version, let backup)
-            = storage.load() else {
-            XCTFail("Expected quarantined unsupported version")
-            return
-        }
-        XCTAssertEqual(version, StoreData.currentVersion + 1)
-        XCTAssertFalse(storage.isSavingBlocked)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.fileURL.path))
-        XCTAssertEqual(try Data(contentsOf: backup), future)
-        XCTAssertTrue(storage.save(.empty))
-        XCTAssertEqual(try Data(contentsOf: backup), future)
-    }
-
-    /// A newer format version that cannot be moved aside blocks
-    /// saving, so the newer file survives this older build.
-    func testUnsupportedVersionBlockedWhenQuarantineImpossible() throws {
-        let storage = Storage(directory: directory)
-        let future = try writeStore(
-            version: StoreData.currentVersion + 1,
-            to: storage
-        )
-        makeReadOnly(directory)
-        defer { makeWritable(directory) }
-
-        guard case .unsupportedVersionBlocked = storage.load() else {
+        guard case .unsupportedVersionBlocked(let version) = storage.load() else {
             XCTFail("Expected blocked unsupported version")
             return
         }
+        XCTAssertEqual(version, StoreData.currentVersion + 1)
         XCTAssertTrue(storage.isSavingBlocked)
         XCTAssertFalse(storage.save(.empty))
         XCTAssertEqual(try Data(contentsOf: storage.fileURL), future)
+        // No backup was created and nothing was moved.
+        let files = try FileManager.default
+            .contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(files, ["store.json"])
     }
 
     /// Save failures are reported to the caller, not only logged.
@@ -346,5 +329,159 @@ final class StickyTextViewTests: XCTestCase {
         XCTAssertGreaterThan(textView?.frame.height ?? 0, 0)
         XCTAssertTrue(textView?.textContainer?.widthTracksTextView ?? false)
         XCTAssertTrue(textView?.isVerticallyResizable ?? false)
+    }
+}
+
+final class Build3ReviewTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// A corrupt file is not a first launch: no welcome sticky and
+    /// no launch-at-login registration may follow from it.
+    func testCorruptFileIsNotFirstLaunch() throws {
+        let storage = Storage(directory: directory)
+        try Data("this is not json".utf8).write(to: storage.fileURL)
+
+        let store = StickyStore(storage: storage)
+        XCTAssertTrue(store.hasLaunchedBefore)
+        XCTAssertTrue(store.stickies.isEmpty)
+        XCTAssertNotNil(store.storageWarning)
+    }
+
+    /// A newer-format file blocks saving in the store and warns,
+    /// and is not a first launch either.
+    func testNewerFormatBlocksStoreSaving() throws {
+        let storage = Storage(directory: directory)
+        var data = StoreData.empty
+        data.version = StoreData.currentVersion + 1
+        data.stickies = [Sticky(text: "From the future")]
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(data)
+        try encoded.write(to: storage.fileURL)
+
+        let store = StickyStore(storage: storage)
+        XCTAssertTrue(store.hasLaunchedBefore)
+        XCTAssertTrue(store.isSavingBlocked)
+        XCTAssertNotNil(store.saveWarning)
+
+        store.addSticky(text: "Must not overwrite")
+        XCTAssertFalse(store.saveNow())
+        XCTAssertEqual(try Data(contentsOf: storage.fileURL), encoded)
+    }
+
+    /// saveNow reports failure only when there are unsaved changes,
+    /// so quitting asks exactly when something would be lost.
+    func testSaveNowReportsOnlyUnsavedChanges() throws {
+        let store = StickyStore(storage: Storage(directory: directory))
+        XCTAssertTrue(store.saveNow())
+
+        store.addSticky(text: "Unsaved")
+        XCTAssertTrue(store.hasUnsavedChanges)
+        XCTAssertTrue(store.saveNow())
+        XCTAssertFalse(store.hasUnsavedChanges)
+        XCTAssertTrue(store.saveNow())
+    }
+
+    /// Menu shortcuts cannot become global shortcuts.
+    func testMenuShortcutsAreRejected() {
+        let command = Shortcut.commandModifier
+        // C, V, X, Z, A, Q, W with Command alone.
+        for keyCode: UInt32 in [8, 9, 7, 6, 0, 12, 13] {
+            let candidate = Shortcut(keyCode: keyCode, modifiers: command)
+            XCTAssertEqual(
+                ShortcutValidation.validate(
+                    candidate: candidate,
+                    other: .defaultNewSticky
+                ),
+                .conflictsWithMenu,
+                "keyCode \(keyCode)"
+            )
+        }
+        // Redo: Command-Shift-Z.
+        let redo = Shortcut(
+            keyCode: 6,
+            modifiers: command | Shortcut.shiftModifier
+        )
+        XCTAssertEqual(
+            ShortcutValidation.validate(candidate: redo, other: .defaultNewSticky),
+            .conflictsWithMenu
+        )
+        // Adding Control makes the same key fine again.
+        let controlCommandC = Shortcut(
+            keyCode: 8,
+            modifiers: command | Shortcut.controlModifier
+        )
+        XCTAssertEqual(
+            ShortcutValidation.validate(
+                candidate: controlCommandC,
+                other: .defaultNewSticky
+            ),
+            .ok
+        )
+    }
+
+    /// Pasting several paragraphs formats all of them, not only
+    /// the paragraph at the cursor.
+    func testEditedRangeCoversPastedParagraphs() {
+        let old = "start"
+        let new = "start\nhttps://one.example.com\nmiddle\nwww.two.example.org"
+        let range = StickyTextView.Coordinator.editedRange(old: old, new: new)
+        let covered = (new as NSString).substring(with: range)
+        XCTAssertTrue(covered.contains("https://one.example.com"))
+        XCTAssertTrue(covered.contains("www.two.example.org"))
+    }
+
+    /// Splitting a link with Return re-formats the front half too,
+    /// so no stale link attribute survives on it.
+    func testEditedRangeCoversSplitLinkFrontHalf() {
+        let old = "https://example.com"
+        let new = "https://exam\nple.com"
+        let range = StickyTextView.Coordinator.editedRange(old: old, new: new)
+        XCTAssertEqual(range.location, 0)
+        XCTAssertEqual(range.length, (new as NSString).length)
+    }
+
+    /// Applying link attributes over the edited range removes a
+    /// stale link from the front half of a split link.
+    func testSplitLinkLosesLinkAttribute() {
+        let textView = NSTextView(
+            frame: NSRect(x: 0, y: 0, width: 280, height: 210)
+        )
+        let old = "https://example.com"
+        let new = "https://exam\nple.com"
+        textView.string = new
+        let full = NSRange(location: 0, length: (new as NSString).length)
+        textView.textStorage?.addAttribute(
+            .link,
+            value: URL(string: "https://example.com")!,
+            range: full
+        )
+
+        let coordinator = StickyTextView.Coordinator(text: .constant(new))
+        coordinator.applyLinkAttributes(
+            to: textView,
+            in: StickyTextView.Coordinator.editedRange(old: old, new: new)
+        )
+
+        var effective = NSRange()
+        let attribute = textView.textStorage?.attribute(
+            .link,
+            at: 0,
+            effectiveRange: &effective
+        )
+        XCTAssertNil(attribute)
     }
 }
