@@ -341,6 +341,22 @@ final class StickyTextViewTests: XCTestCase {
         XCTAssertTrue(textView?.textContainer?.widthTracksTextView ?? false)
         XCTAssertTrue(textView?.isVerticallyResizable ?? false)
     }
+
+    /// Stickies never autocorrect or suggest completions; the
+    /// spell-check underline is the only writing aid left on.
+    func testTextViewDisablesAutocorrectAndCompletion() {
+        let scrollView = StickyTextView.makeScrollableTextView()
+        let textView = scrollView.documentView as? NSTextView
+
+        XCTAssertNotNil(textView)
+        XCTAssertFalse(
+            textView?.isAutomaticSpellingCorrectionEnabled ?? true
+        )
+        XCTAssertFalse(
+            textView?.isAutomaticTextCompletionEnabled ?? true
+        )
+        XCTAssertTrue(textView?.isContinuousSpellCheckingEnabled ?? false)
+    }
 }
 
 final class Build3ReviewTests: XCTestCase {

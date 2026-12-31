@@ -153,6 +153,7 @@ struct OverviewView: View {
 
             TextField("Search stickies", text: $searchText)
                 .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
 
             if filteredStickies.isEmpty {
                 Text(store.stickies.isEmpty

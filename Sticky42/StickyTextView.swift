@@ -100,6 +100,11 @@ struct StickyTextView: NSViewRepresentable {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        // No autocorrect or inline completion suggestions in a
+        // sticky: typed text stays exactly as typed, like the
+        // Windows version. Spell-check underlines stay on.
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
         textView.isContinuousSpellCheckingEnabled = true
         textView.typingAttributes = [
             .font: font,
