@@ -866,3 +866,32 @@ final class Build9ReviewTests: XCTestCase {
         XCTAssertFalse(AppController.quitAlertCancels(keyCode: 0))
     }
 }
+
+
+final class Build10ServiceTests: XCTestCase {
+    /// The Services entry must be declared so macOS shows
+    /// "Create Sticky42 Note" without the user enabling it first:
+    /// both pasteboard type spellings and an empty required
+    /// context, with message and port matching the provider.
+    func testServiceDeclarationIsComplete() {
+        let services = Bundle.main.object(
+            forInfoDictionaryKey: "NSServices"
+        ) as? [[String: Any]]
+        XCTAssertEqual(services?.count, 1)
+        guard let service = services?.first else { return }
+
+        XCTAssertEqual(
+            service["NSMessage"] as? String,
+            "createStickyFromService"
+        )
+        XCTAssertEqual(service["NSPortName"] as? String, "Sticky42")
+        let sendTypes = service["NSSendTypes"] as? [String] ?? []
+        XCTAssertTrue(sendTypes.contains("NSStringPboardType"))
+        XCTAssertTrue(sendTypes.contains("public.utf8-plain-text"))
+        let context = service["NSRequiredContext"] as? [String: Any]
+        XCTAssertNotNil(context)
+        XCTAssertEqual(context?.count, 0)
+        let menuItem = service["NSMenuItem"] as? [String: String]
+        XCTAssertEqual(menuItem?["default"], "Create Sticky42 Note")
+    }
+}
