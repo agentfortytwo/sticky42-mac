@@ -178,8 +178,13 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
                 + "Quit anyway?"
             : "Sticky42 could not write its data file, so your "
                 + "latest changes would be lost. Quit anyway?"
-        alert.addButton(withTitle: "Quit Anyway")
+        // Cancel first: AppKit gives the first button Return and
+        // the default-button look, which is exactly the safe
+        // default here. Fighting that order (Quit Anyway first)
+        // is what the first Build 9 CI runs caught — AppKit kept
+        // resetting Return onto the first button.
         alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
         Self.configureQuitAlert(alert)
         NSApp.activate(ignoringOtherApps: true)
         // Belt and braces: whatever AppKit does to the buttons'
@@ -192,14 +197,14 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             guard Self.quitAlertCancels(keyCode: event.keyCode) else {
                 return event
             }
-            NSApp.stopModal(withCode: .alertSecondButtonReturn)
+            NSApp.stopModal(withCode: .alertFirstButtonReturn)
             return nil
         }
         let response = alert.runModal()
         if let keyMonitor = keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
         }
-        return response == .alertFirstButtonReturn
+        return response == .alertSecondButtonReturn
             ? .terminateNow
             : .terminateCancel
     }
@@ -208,25 +213,20 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         store.saveNow()
     }
 
-    /// Cancel is the safe default in the quit dialog: Escape
-    /// cancels through its key equivalent, Return cancels through
-    /// the alert window's default button cell. A button carries
-    /// only one key equivalent, so giving Cancel "\r" (the
-    /// Build 8 approach) silently dropped Escape. Quitting despite
-    /// unsaved changes must be a deliberate click, never an
-    /// accidental Return or Escape.
+    /// Cancel is the safe default in the quit dialog and is the
+    /// first button, so AppKit's own Return/default-button
+    /// behaviour points at Cancel instead of being fought. The
+    /// key monitor in applicationShouldTerminate additionally
+    /// ends the dialog as Cancel on Return, keypad Enter and
+    /// Escape, whatever key equivalents AppKit assigns while
+    /// laying out. Quitting despite unsaved changes must be a
+    /// deliberate click on Quit Anyway.
     static func configureQuitAlert(_ alert: NSAlert) {
-        // Force the alert window to lay out first: laying out
-        // afterwards resets the buttons to AppKit's defaults
-        // (Return on the first button), undoing the assignments
-        // below. That reset is what the first Build 9 CI run
-        // caught.
         _ = alert.window
-        alert.buttons[0].keyEquivalent = ""
-        alert.buttons[1].keyEquivalent = "\u{1b}"
-        alert.buttons[1].keyEquivalentModifierMask = []
+        alert.buttons[0].keyEquivalent = "\r"
+        alert.buttons[0].keyEquivalentModifierMask = []
         alert.window.defaultButtonCell =
-            alert.buttons[1].cell as? NSButtonCell
+            alert.buttons[0].cell as? NSButtonCell
     }
 
     /// Return, keypad Enter and Escape cancel the quit dialog.

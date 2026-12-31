@@ -849,12 +849,15 @@ final class Build9ReviewTests: XCTestCase {
     /// key equivalent.
     func testQuitAlertCancelIsSafeDefault() {
         let alert = NSAlert()
-        alert.addButton(withTitle: "Quit Anyway")
         alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
         AppController.configureQuitAlert(alert)
 
-        XCTAssertEqual(alert.buttons[0].keyEquivalent, "")
-        XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
+        // Cancel is the first button and carries Return, matching
+        // AppKit's default-button behaviour instead of fighting it.
+        XCTAssertEqual(alert.buttons[0].title, "Cancel")
+        XCTAssertEqual(alert.buttons[0].keyEquivalent, "\r")
+        XCTAssertEqual(alert.buttons[1].title, "Quit Anyway")
         // Return, keypad Enter and Escape all cancel; other keys
         // do not end the dialog.
         XCTAssertTrue(AppController.quitAlertCancels(keyCode: 36))
