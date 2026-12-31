@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+# One run per ref at a time. Runs queue instead of cancelling each
+# other, so a push never kills the verification of the previous
+# commit; the queue holds at most one pending run per ref.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build and test (macOS)
@@ -52,6 +59,24 @@ jobs:
           codesign --force --deep --sign - "$RUNNER_TEMP/Sticky42-signcheck.app"
           codesign --verify --strict --deep "$RUNNER_TEMP/Sticky42-signcheck.app"
 
+      # The Mac App Store requires the App Sandbox. The Release
+      # build above is unsigned, so sign the copy with the app's
+      # entitlements file and verify the sandbox entitlement is
+      # actually embedded in the signature.
+      - name: Check App Sandbox entitlement
+        run: |
+          ditto build/Build/Products/Release/Sticky42.app \
+            "$RUNNER_TEMP/Sticky42-sandboxcheck.app"
+          codesign --force --deep --sign - \
+            --entitlements Sticky42/Sticky42.entitlements \
+            "$RUNNER_TEMP/Sticky42-sandboxcheck.app"
+          codesign -d --entitlements - \
+            "$RUNNER_TEMP/Sticky42-sandboxcheck.app" \
+            > "$RUNNER_TEMP/entitlements.plist"
+          grep -A1 "com.apple.security.app-sandbox" \
+            "$RUNNER_TEMP/entitlements.plist" | grep -q "<true/>"
+          echo "App Sandbox entitlement present"
+
       - name: Package app as ZIP
         run: >
           ditto -c -k --keepParent
@@ -64,3 +89,4 @@ jobs:
           name: Sticky42-mac
           path: Sticky42-mac.zip
           if-no-files-found: error
+          retention-days: 14
