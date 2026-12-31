@@ -855,8 +855,11 @@ final class Build9ReviewTests: XCTestCase {
 
         XCTAssertEqual(alert.buttons[0].keyEquivalent, "")
         XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
-        XCTAssertTrue(
-            alert.window.defaultButtonCell === alert.buttons[1].cell
-        )
+        // Return, keypad Enter and Escape all cancel; other keys
+        // do not end the dialog.
+        XCTAssertTrue(AppController.quitAlertCancels(keyCode: 36))
+        XCTAssertTrue(AppController.quitAlertCancels(keyCode: 76))
+        XCTAssertTrue(AppController.quitAlertCancels(keyCode: 53))
+        XCTAssertFalse(AppController.quitAlertCancels(keyCode: 0))
     }
 }

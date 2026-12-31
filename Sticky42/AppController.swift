@@ -182,7 +182,24 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         alert.addButton(withTitle: "Cancel")
         Self.configureQuitAlert(alert)
         NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal() == .alertFirstButtonReturn
+        // Belt and braces: whatever AppKit does to the buttons'
+        // key equivalents while laying out the alert, Return and
+        // Escape end this dialog as Cancel. Quitting despite
+        // unsaved changes takes a deliberate click on Quit Anyway.
+        let keyMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: .keyDown
+        ) { event in
+            guard Self.quitAlertCancels(keyCode: event.keyCode) else {
+                return event
+            }
+            NSApp.stopModal(withCode: .alertSecondButtonReturn)
+            return nil
+        }
+        let response = alert.runModal()
+        if let keyMonitor = keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        return response == .alertFirstButtonReturn
             ? .terminateNow
             : .terminateCancel
     }
@@ -199,11 +216,22 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     /// unsaved changes must be a deliberate click, never an
     /// accidental Return or Escape.
     static func configureQuitAlert(_ alert: NSAlert) {
+        // Force the alert window to lay out first: laying out
+        // afterwards resets the buttons to AppKit's defaults
+        // (Return on the first button), undoing the assignments
+        // below. That reset is what the first Build 9 CI run
+        // caught.
+        _ = alert.window
         alert.buttons[0].keyEquivalent = ""
         alert.buttons[1].keyEquivalent = "\u{1b}"
         alert.buttons[1].keyEquivalentModifierMask = []
         alert.window.defaultButtonCell =
             alert.buttons[1].cell as? NSButtonCell
+    }
+
+    /// Return, keypad Enter and Escape cancel the quit dialog.
+    static func quitAlertCancels(keyCode: UInt16) -> Bool {
+        keyCode == 36 || keyCode == 76 || keyCode == 53
     }
 
     private static var welcomeText: String {
