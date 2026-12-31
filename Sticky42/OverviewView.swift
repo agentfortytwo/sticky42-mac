@@ -204,7 +204,10 @@ struct OverviewView: View {
             Button {
                 controller.toggleVisible(id: sticky.id)
             } label: {
-                Image(systemName: sticky.isVisible ? "eye.slash" : "eye")
+                // State icon: open eye = visible, crossed eye =
+                // hidden (dimmed). The tooltip names the action.
+                Image(systemName: sticky.isVisible ? "eye" : "eye.slash")
+                    .opacity(sticky.isVisible ? 1.0 : 0.4)
             }
             .help(sticky.isVisible ? "Hide sticky" : "Show sticky")
 
