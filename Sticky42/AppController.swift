@@ -150,8 +150,9 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         open it.
 
         Everything stays on this Mac: no account, no cloud, no \
-        tracking. Shortcuts and all your stickies are in the \
-        overview, behind the Sticky42 icon in the menu bar.
+        tracking. Click the Sticky42 icon in the menu bar for a \
+        new sticky, right-click it for the menu with the overview, \
+        your shortcuts and all your stickies.
         """
     }
 
@@ -571,13 +572,41 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
                 systemSymbolName: "note.text",
                 accessibilityDescription: "Sticky42"
             )
-            button.toolTip = "Sticky42"
+            button.toolTip =
+                "Sticky42 — click for a new sticky, "
+                + "right-click for the menu"
+            button.target = self
+            button.action = #selector(statusItemClicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
-        rebuildMenu()
+        // No menu is assigned here on purpose: an assigned menu
+        // would intercept left clicks too. The menu is built fresh
+        // and popped up on right click instead, so its shortcut
+        // labels always match the current settings.
     }
 
-    private func rebuildMenu() {
+    /// Left click creates a sticky, like the Windows version;
+    /// right click and Control-click open the menu.
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || event?.modifierFlags.contains(.control) == true
+        if isRightClick {
+            showStatusMenu()
+        } else {
+            createSticky()
+        }
+    }
+
+    private func showStatusMenu() {
+        guard let statusItem = statusItem else { return }
+        statusItem.menu = makeStatusMenu()
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(menuItem(
             title: "New Sticky",
@@ -617,7 +646,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             keyEquivalent: "q"
         )
         menu.addItem(quit)
-        statusItem?.menu = menu
+        return menu
     }
 
     private func menuItem(
@@ -668,7 +697,8 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     func applySettings(_ settings: AppSettings) {
         store.updateSettings(settings)
         registerHotKeys()
-        rebuildMenu()
+        // The status menu is rebuilt when it pops up, so changed
+        // shortcut labels show up without extra work here.
     }
 
     private func registerHotKeys() {

@@ -10,8 +10,10 @@ Sticky42 is also available for Windows:
 
 ## Features
 
-- Create a sticky from anywhere with **Control-Option-N**
-  (customizable), or from your clipboard with **Control-Option-V**.
+- Click the menu-bar icon for a new sticky, right-click it for
+  the menu. Or create a sticky from anywhere with
+  **Control-Option-N** (customizable), or from your clipboard
+  with **Control-Option-V**.
 - Select text in any app, right-click, and choose
   **Services → Create Sticky42 Note** to turn the selection into a
   sticky. You can assign that service its own shortcut in
@@ -22,7 +24,8 @@ Sticky42 is also available for Windows:
 - The X only hides a sticky; deletion is explicit and asks first.
 - Hide all / show all, an overview with search, and stickies that
   remember their position, size, color and pin state across restarts.
-- Lives in the menu bar, optionally launches at login.
+- Lives in the menu bar (left click: new sticky, right click:
+  menu), optionally launches at login.
 - Local storage only. Nothing leaves your Mac.
 
 Deliberately not included: sync, Markdown, images, reminders, AI.
