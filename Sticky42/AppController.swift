@@ -221,7 +221,10 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             onDeleteRequest: { [weak self] in self?.requestDelete(id: id) },
             onColorChange: { [weak self] color in
                 self?.store.updateColor(id: id, color: color)
-            }
+            },
+            onShowAll: { [weak self] in self?.setAllVisible(true) },
+            onHideAll: { [weak self] in self?.setAllVisible(false) },
+            onShowOverview: { [weak self] in self?.showOverview() }
         )
         let hostingView = NSHostingView(rootView: view)
         hostingView.wantsLayer = true

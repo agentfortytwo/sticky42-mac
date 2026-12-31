@@ -10,6 +10,9 @@ struct StickyView: View {
     var onHide: () -> Void
     var onDeleteRequest: () -> Void
     var onColorChange: (StickyColor) -> Void
+    var onShowAll: () -> Void
+    var onHideAll: () -> Void
+    var onShowOverview: () -> Void
 
     private var sticky: Sticky? {
         store.sticky(withID: stickyID)
@@ -65,6 +68,11 @@ struct StickyView: View {
                 Divider()
                 Button("Hide Sticky") { onHide() }
                 Button("Delete Sticky…") { onDeleteRequest() }
+                Divider()
+                Button("Show All Stickies") { onShowAll() }
+                Button("Hide All Stickies") { onHideAll() }
+                Divider()
+                Button("Overview…") { onShowOverview() }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
