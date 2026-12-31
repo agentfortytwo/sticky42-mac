@@ -16,6 +16,9 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     @Published private(set) var launchAtLoginEnabled = false
+    /// Bumped when the keyboard layout changes at runtime, so the
+    /// overview re-renders its shortcut labels in the new layout.
+    @Published private(set) var keyboardLayoutRevision = 0
 
     private let hotKeyManager = HotKeyManager()
     private var statusItem: NSStatusItem?
@@ -30,6 +33,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     /// so a second warning is never lost behind the first.
     private var pendingWarnings: [String] = []
     private var isShowingWarningAlert = false
+    private var layoutChangeObserver: NSObjectProtocol?
 
     // MARK: - Launch
 
@@ -60,6 +64,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             }
         }
         registerHotKeys()
+        observeKeyboardLayoutChanges()
 
         let isFirstLaunch = !store.hasLaunchedBefore
         syncLaunchAtLogin(isFirstLaunch: isFirstLaunch)
@@ -175,11 +180,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
                 + "latest changes would be lost. Quit anyway?"
         alert.addButton(withTitle: "Quit Anyway")
         alert.addButton(withTitle: "Cancel")
-        // Cancel is the safe default: Return cancels, and Escape
-        // cancels too. Quitting despite unsaved changes must be a
-        // deliberate click, never an accidental Return.
-        alert.buttons[0].keyEquivalent = ""
-        alert.buttons[1].keyEquivalent = "\r"
+        Self.configureQuitAlert(alert)
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn
             ? .terminateNow
@@ -188,6 +189,21 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
 
     func applicationWillTerminate() {
         store.saveNow()
+    }
+
+    /// Cancel is the safe default in the quit dialog: Escape
+    /// cancels through its key equivalent, Return cancels through
+    /// the alert window's default button cell. A button carries
+    /// only one key equivalent, so giving Cancel "\r" (the
+    /// Build 8 approach) silently dropped Escape. Quitting despite
+    /// unsaved changes must be a deliberate click, never an
+    /// accidental Return or Escape.
+    static func configureQuitAlert(_ alert: NSAlert) {
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\u{1b}"
+        alert.buttons[1].keyEquivalentModifierMask = []
+        alert.window.defaultButtonCell =
+            alert.buttons[1].cell as? NSButtonCell
     }
 
     private static var welcomeText: String {
@@ -341,7 +357,21 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    /// Hides a sticky, unless its window has an open
+    /// delete-confirmation sheet: hiding the window would hide
+    /// the question with it. Every hide path goes through here
+    /// (eye toggle, X button, Hide Sticky menu item, Command-W),
+    /// so the sheet check lives here and not per caller. The
+    /// sticky stays marked visible, matching the screen, and its
+    /// window comes to the front so the question is seen.
     func hideSticky(id: UUID) {
+        if let window = stickyWindows[id],
+           window.attachedSheet != nil {
+            store.updateVisible(id: id, isVisible: true)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         store.updateVisible(id: id, isVisible: false)
         stickyWindows[id]?.orderOut(nil)
     }
@@ -662,25 +692,49 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         // labels always match the current settings.
     }
 
+    /// What a status-item activation does.
+    enum StatusItemAction: Equatable {
+        case createSticky
+        case showMenu
+        case ignore
+    }
+
     /// Left click creates a sticky, like the Windows version;
     /// right click and Control-click open the menu. A double-click
     /// creates only one sticky: the second click of the pair is
     /// ignored instead of leaving a second empty note behind.
     @objc private func statusItemClicked() {
-        let event = NSApp.currentEvent
-        let isRightClick = event?.type == .rightMouseUp
-            || event?.modifierFlags.contains(.control) == true
-        if isRightClick {
-            showStatusMenu()
-        } else if Self.shouldCreateSticky(
-            clickCount: event?.clickCount ?? 1
-        ) {
+        switch Self.statusItemAction(event: NSApp.currentEvent) {
+        case .createSticky:
             createSticky()
+        case .showMenu:
+            showStatusMenu()
+        case .ignore:
+            break
         }
     }
 
-    static func shouldCreateSticky(clickCount: Int) -> Bool {
-        clickCount < 2
+    /// Decides from the activating event. `clickCount` is only
+    /// valid on mouse events and reading it on any other event
+    /// throws, so it is read for leftMouseUp only. A non-mouse
+    /// activation (VoiceOver or another accessibility press, where
+    /// the current event is something else entirely) creates a
+    /// sticky, like a left click.
+    static func statusItemAction(event: NSEvent?) -> StatusItemAction {
+        guard let event = event else {
+            return .createSticky
+        }
+        switch event.type {
+        case .rightMouseUp:
+            return .showMenu
+        case .leftMouseUp:
+            if event.modifierFlags.contains(.control) {
+                return .showMenu
+            }
+            return event.clickCount < 2 ? .createSticky : .ignore
+        default:
+            return .createSticky
+        }
     }
 
     private func showStatusMenu() {
@@ -832,9 +886,41 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
 
     /// Resumes the global shortcuts after recording ends, however it
     /// ends (recorded, cancelled, target switched, overview closed).
+    /// Goes through registerHotKeys so the stored combinations are
+    /// revalidated against the current layout first — the layout
+    /// may have changed while recording was paused.
     func resumeHotKeys() {
         guard hotKeyManager.isPaused else { return }
-        updateHotKeyState(failed: hotKeyManager.resume())
+        registerHotKeys()
+    }
+
+    /// A keyboard-layout switch at runtime can turn a stored
+    /// shortcut into a reserved menu combination (or free one):
+    /// revalidate and re-register, and bump the revision so the
+    /// overview labels follow the new layout. While recording is
+    /// paused the revalidation happens on resume instead, so the
+    /// recorder keeps receiving key presses.
+    private func observeKeyboardLayoutChanges() {
+        layoutChangeObserver = DistributedNotificationCenter.default()
+            .addObserver(
+                forName: KeyboardLayout
+                    .selectedInputSourceChangedNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                self.keyboardLayoutRevision += 1
+                if !self.hotKeyManager.isPaused {
+                    self.registerHotKeys()
+                }
+            }
+    }
+
+    deinit {
+        if let layoutChangeObserver = layoutChangeObserver {
+            DistributedNotificationCenter.default()
+                .removeObserver(layoutChangeObserver)
+        }
     }
 
     private func updateHotKeyState(failed: [HotKeyManager.Action]) {

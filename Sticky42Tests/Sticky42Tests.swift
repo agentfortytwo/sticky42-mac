@@ -681,9 +681,36 @@ final class Build8ReviewTests: XCTestCase {
 
     /// A double-click on the menu-bar icon creates one sticky.
     func testDoubleClickCreatesOneSticky() {
-        XCTAssertTrue(AppController.shouldCreateSticky(clickCount: 1))
-        XCTAssertFalse(AppController.shouldCreateSticky(clickCount: 2))
-        XCTAssertFalse(AppController.shouldCreateSticky(clickCount: 3))
+        XCTAssertEqual(
+            AppController.statusItemAction(
+                event: Self.mouseEvent(type: .leftMouseUp, clickCount: 1)
+            ),
+            .createSticky
+        )
+        XCTAssertEqual(
+            AppController.statusItemAction(
+                event: Self.mouseEvent(type: .leftMouseUp, clickCount: 2)
+            ),
+            .ignore
+        )
+    }
+
+    static func mouseEvent(
+        type: NSEvent.EventType,
+        clickCount: Int = 1,
+        modifierFlags: NSEvent.ModifierFlags = []
+    ) -> NSEvent? {
+        NSEvent.mouseEvent(
+            with: type,
+            location: .zero,
+            modifierFlags: modifierFlags,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: clickCount,
+            pressure: 0
+        )
     }
 
     /// Hide All skips a sticky with an open delete confirmation.
@@ -695,5 +722,141 @@ final class Build8ReviewTests: XCTestCase {
             sheetStickyIDs: [deleting.id]
         )
         XCTAssertEqual(ids, [plain.id])
+    }
+}
+
+
+final class Build9ReviewTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Right click and Control-click open the menu; a non-mouse
+    /// activation (VoiceOver press, key event as current event)
+    /// creates a sticky without reading clickCount, which would
+    /// throw on a non-mouse event.
+    func testStatusItemActionDecision() {
+        XCTAssertEqual(
+            AppController.statusItemAction(
+                event: Build8ReviewTests.mouseEvent(type: .rightMouseUp)
+            ),
+            .showMenu
+        )
+        XCTAssertEqual(
+            AppController.statusItemAction(
+                event: Build8ReviewTests.mouseEvent(
+                    type: .leftMouseUp,
+                    modifierFlags: .control
+                )
+            ),
+            .showMenu
+        )
+        let keyEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        )
+        XCTAssertEqual(
+            AppController.statusItemAction(event: keyEvent),
+            .createSticky
+        )
+        XCTAssertEqual(
+            AppController.statusItemAction(event: nil),
+            .createSticky
+        )
+    }
+
+    /// Hiding a sticky with an open delete-confirmation sheet is
+    /// refused on the central hide path (eye, X, menu, Cmd-W):
+    /// the window and its sheet stay visible and the store keeps
+    /// the sticky marked visible.
+    func testHideStickyWithSheetStaysVisible() {
+        let store = StickyStore(storage: Storage(directory: directory))
+        let controller = AppController(store: store)
+        let sticky = store.addSticky(text: "Deleting")
+        controller.openSticky(id: sticky.id)
+        let window = NSApp.windows.first {
+            $0.identifier?.rawValue == sticky.id.uuidString
+        }
+        XCTAssertNotNil(window)
+        guard let window = window else { return }
+
+        let sheet = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.beginSheet(sheet) { _ in }
+        XCTAssertNotNil(window.attachedSheet)
+
+        controller.hideSticky(id: sticky.id)
+
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(store.sticky(withID: sticky.id)?.isVisible, true)
+
+        window.endSheet(sheet)
+        controller.hideSticky(id: sticky.id)
+        XCTAssertEqual(store.sticky(withID: sticky.id)?.isVisible, false)
+    }
+
+    /// Shortcut labels follow the layout character: German
+    /// Command-Z (key code 16) displays as Z, not ANSI Y.
+    func testShortcutLabelUsesLayoutCharacter() {
+        let germanZ = Shortcut(
+            keyCode: 16,
+            modifiers: Shortcut.commandModifier
+        )
+        let characters: [UInt32: String] = [16: "z", 6: "y"]
+        XCTAssertEqual(
+            germanZ.displayString(
+                characterForKeyCode: { characters[$0] }
+            ),
+            "⌘Z"
+        )
+        let germanY = Shortcut(
+            keyCode: 6,
+            modifiers: Shortcut.commandModifier
+        )
+        XCTAssertEqual(
+            germanY.displayString(
+                characterForKeyCode: { characters[$0] }
+            ),
+            "⌘Y"
+        )
+    }
+
+    /// Quit dialog: Escape cancels via key equivalent, Return
+    /// cancels via the default button cell, Quit Anyway has no
+    /// key equivalent.
+    func testQuitAlertCancelIsSafeDefault() {
+        let alert = NSAlert()
+        alert.addButton(withTitle: "Quit Anyway")
+        alert.addButton(withTitle: "Cancel")
+        AppController.configureQuitAlert(alert)
+
+        XCTAssertEqual(alert.buttons[0].keyEquivalent, "")
+        XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
+        XCTAssertTrue(
+            alert.window.defaultButtonCell === alert.buttons[1].cell
+        )
     }
 }

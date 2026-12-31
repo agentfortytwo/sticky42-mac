@@ -150,6 +150,11 @@ final class HotKeyManager {
 /// the user's layout (German QWERTZ swaps the Z and Y positions
 /// compared to ANSI) instead of a fixed US table.
 enum KeyboardLayout {
+    /// Posted (distributed) when the user switches keyboard layout.
+    static let selectedInputSourceChangedNotification = Notification.Name(
+        kTISNotifySelectedKeyboardInputSourceChanged as String
+    )
+
     static func character(forKeyCode keyCode: UInt32) -> String? {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?
             .takeRetainedValue(),

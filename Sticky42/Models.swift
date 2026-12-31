@@ -134,6 +134,15 @@ struct Shortcut: Codable, Equatable {
         displayString(character: nil)
     }
 
+    /// Display form with the character from a layout lookup, so
+    /// labels follow the current keyboard layout instead of the
+    /// ANSI table (German Y/Z are not swapped).
+    func displayString(
+        characterForKeyCode: (UInt32) -> String?
+    ) -> String {
+        displayString(character: characterForKeyCode(keyCode))
+    }
+
     func displayString(character: String?) -> String {
         var result = ""
         if modifiers & Self.controlModifier != 0 { result += "⌃" }

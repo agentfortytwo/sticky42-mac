@@ -156,7 +156,7 @@ struct OverviewView: View {
 
             if filteredStickies.isEmpty {
                 Text(store.stickies.isEmpty
-                    ? "No stickies yet. Press \(store.settings.newStickyShortcut.displayString) anywhere to create one."
+                    ? "No stickies yet. Press \(shortcutLabel(store.settings.newStickyShortcut)) anywhere to create one."
                     : "No stickies match your search.")
                     .foregroundColor(.secondary)
                     .padding(.vertical, 8)
@@ -304,6 +304,14 @@ struct OverviewView: View {
                 )
             )
         }
+    }
+
+    /// Shortcut label in the current keyboard layout, matching
+    /// the status menu instead of the ANSI key names.
+    private func shortcutLabel(_ shortcut: Shortcut) -> String {
+        shortcut.displayString(characterForKeyCode: {
+            KeyboardLayout.character(forKeyCode: $0)
+        })
     }
 
     private func shortcutRow(
@@ -457,7 +465,7 @@ struct ShortcutRecorderButton: View {
     @State private var monitor: Any?
 
     var body: some View {
-        Button(isRecording ? "Press shortcut… (Esc cancels)" : shortcut.displayString) {
+        Button(isRecording ? "Press shortcut… (Esc cancels)" : shortcut.displayString(characterForKeyCode: { KeyboardLayout.character(forKeyCode: $0) })) {
             if !isRecording {
                 onStartRecording()
                 startMonitor()
