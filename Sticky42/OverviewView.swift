@@ -33,6 +33,16 @@ struct OverviewView: View {
                         store.dismissStorageWarning()
                     }
                 }
+                if let warning = store.saveWarning {
+                    if store.isSavingBlocked {
+                        // No Dismiss: the cause persists all run.
+                        warningBanner(warning)
+                    } else {
+                        warningBanner(warning) {
+                            store.dismissSaveWarning()
+                        }
+                    }
+                }
                 if let warning = store.hotKeyWarning {
                     warningBanner(warning) {
                         store.hotKeyWarning = nil
@@ -48,6 +58,25 @@ struct OverviewView: View {
             .padding(20)
         }
         .frame(minWidth: 460, minHeight: 560)
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: AppController.overviewWillCloseNotification
+            )
+        ) { _ in
+            cancelRecording()
+        }
+        .onDisappear {
+            cancelRecording()
+        }
+    }
+
+    /// Ends any in-progress shortcut recording: the recorder button
+    /// stops its event monitor when it stops being the recording
+    /// target, and the global shortcuts resume.
+    private func cancelRecording() {
+        guard recordingTarget != nil else { return }
+        recordingTarget = nil
+        controller.resumeHotKeys()
     }
 
     // MARK: - Stickies
@@ -139,6 +168,22 @@ struct OverviewView: View {
                 target: .fromClipboard
             )
 
+            Text("To change a shortcut, click it, then press the new "
+                + "combination. Esc cancels.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            if recordingTarget != nil {
+                Text("Recording… the current shortcuts are paused "
+                    + "until you press a combination or Esc.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if let status = store.hotKeyStatus {
+                Text(status)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
             if let message = shortcutMessage {
                 Text(message)
                     .font(.caption)
@@ -176,13 +221,16 @@ struct OverviewView: View {
                 onStartRecording: {
                     shortcutMessage = nil
                     recordingTarget = target
+                    controller.pauseHotKeys()
                 },
                 onRecord: { candidate in
                     recordingTarget = nil
+                    controller.resumeHotKeys()
                     applyShortcut(candidate, target: target)
                 },
                 onCancel: {
                     recordingTarget = nil
+                    controller.resumeHotKeys()
                 }
             )
         }
@@ -255,7 +303,7 @@ struct OverviewView: View {
 
     private func warningBanner(
         _ message: String,
-        onDismiss: @escaping () -> Void
+        onDismiss: (() -> Void)? = nil
     ) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -263,7 +311,9 @@ struct OverviewView: View {
             Text(message)
                 .font(.callout)
             Spacer()
-            Button("Dismiss", action: onDismiss)
+            if let onDismiss = onDismiss {
+                Button("Dismiss", action: onDismiss)
+            }
         }
         .padding(12)
         .background(Color.orange.opacity(0.12))
@@ -289,6 +339,14 @@ struct ShortcutRecorderButton: View {
             }
         }
         .frame(minWidth: 170)
+        .onChange(of: isRecording) { _, recording in
+            // Switching to the other shortcut (or cancelling from
+            // outside) must not leave this monitor behind: exactly
+            // one recorder monitor exists at a time.
+            if !recording {
+                stopMonitor()
+            }
+        }
         .onDisappear { stopMonitor() }
     }
 

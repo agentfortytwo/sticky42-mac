@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Sticky42
 
@@ -157,5 +158,193 @@ final class StickyModelTests: XCTestCase {
 
     func testSevenColors() {
         XCTAssertEqual(StickyColor.allCases.count, 7)
+    }
+}
+
+final class StorageSafetyTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        makeWritable(directory)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeReadOnly(_ url: URL) {
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o500],
+            ofItemAtPath: url.path
+        )
+    }
+
+    private func makeWritable(_ url: URL) {
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: url.path
+        )
+    }
+
+    private func writeStore(version: Int, to storage: Storage) throws -> Data {
+        var data = StoreData.empty
+        data.version = version
+        data.stickies = [Sticky(text: "From the future")]
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(data)
+        try encoded.write(to: storage.fileURL)
+        return encoded
+    }
+
+    /// If a corrupt file can neither be read nor moved aside,
+    /// saving must stay blocked and the file must stay untouched.
+    func testBlockedQuarantineDoesNotOverwrite() throws {
+        let storage = Storage(directory: directory)
+        let garbage = Data("this is not json".utf8)
+        try garbage.write(to: storage.fileURL)
+        makeReadOnly(directory)
+        defer { makeWritable(directory) }
+
+        guard case .unreadableFileBlocked = storage.load() else {
+            XCTFail("Expected blocked load")
+            return
+        }
+        XCTAssertTrue(storage.isSavingBlocked)
+        XCTAssertFalse(storage.save(.empty))
+        XCTAssertEqual(try Data(contentsOf: storage.fileURL), garbage)
+    }
+
+    /// A newer format version is quarantined, never loaded or
+    /// overwritten, and saving a fresh file works afterwards.
+    func testUnsupportedVersionIsQuarantined() throws {
+        let storage = Storage(directory: directory)
+        let future = try writeStore(
+            version: StoreData.currentVersion + 1,
+            to: storage
+        )
+
+        guard case .quarantinedUnsupportedVersion(let version, let backup)
+            = storage.load() else {
+            XCTFail("Expected quarantined unsupported version")
+            return
+        }
+        XCTAssertEqual(version, StoreData.currentVersion + 1)
+        XCTAssertFalse(storage.isSavingBlocked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.fileURL.path))
+        XCTAssertEqual(try Data(contentsOf: backup), future)
+        XCTAssertTrue(storage.save(.empty))
+        XCTAssertEqual(try Data(contentsOf: backup), future)
+    }
+
+    /// A newer format version that cannot be moved aside blocks
+    /// saving, so the newer file survives this older build.
+    func testUnsupportedVersionBlockedWhenQuarantineImpossible() throws {
+        let storage = Storage(directory: directory)
+        let future = try writeStore(
+            version: StoreData.currentVersion + 1,
+            to: storage
+        )
+        makeReadOnly(directory)
+        defer { makeWritable(directory) }
+
+        guard case .unsupportedVersionBlocked = storage.load() else {
+            XCTFail("Expected blocked unsupported version")
+            return
+        }
+        XCTAssertTrue(storage.isSavingBlocked)
+        XCTAssertFalse(storage.save(.empty))
+        XCTAssertEqual(try Data(contentsOf: storage.fileURL), future)
+    }
+
+    /// Save failures are reported to the caller, not only logged.
+    func testSaveFailureIsReported() throws {
+        let fileAsDirectory = directory
+            .appendingPathComponent("not-a-directory")
+        try Data("x".utf8).write(to: fileAsDirectory)
+        let storage = Storage(directory: fileAsDirectory)
+        XCTAssertFalse(storage.save(.empty))
+    }
+}
+
+final class StickyStoreSafetyTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        makeWritable(directory)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeReadOnly(_ url: URL) {
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o500],
+            ofItemAtPath: url.path
+        )
+    }
+
+    private func makeWritable(_ url: URL) {
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: url.path
+        )
+    }
+
+    func testStoreBlocksSavingAndWarnsWhenFileUnreadable() throws {
+        let storage = Storage(directory: directory)
+        let garbage = Data("this is not json".utf8)
+        try garbage.write(to: storage.fileURL)
+        makeReadOnly(directory)
+        defer { makeWritable(directory) }
+
+        let store = StickyStore(storage: storage)
+        XCTAssertTrue(store.isSavingBlocked)
+        XCTAssertNotNil(store.saveWarning)
+
+        store.addSticky(text: "Must not overwrite")
+        store.saveNow()
+        XCTAssertEqual(try Data(contentsOf: storage.fileURL), garbage)
+    }
+
+    func testStoreSaveWarningOnWriteFailure() {
+        let store = StickyStore(storage: Storage(directory: directory))
+        makeReadOnly(directory)
+        defer { makeWritable(directory) }
+
+        store.addSticky(text: "Cannot be saved")
+        store.saveNow()
+        XCTAssertFalse(store.isSavingBlocked)
+        XCTAssertNotNil(store.saveWarning)
+    }
+}
+
+final class StickyTextViewTests: XCTestCase {
+    /// Regression test for Build 1: the text view had a zero frame
+    /// inside the scroll view, so typed text was clipped away.
+    func testScrollableTextViewHasNonZeroDocumentSize() {
+        let scrollView = StickyTextView.makeScrollableTextView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 280, height: 210)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let textView = scrollView.documentView as? NSTextView
+        XCTAssertNotNil(textView)
+        XCTAssertGreaterThan(textView?.frame.width ?? 0, 0)
+        XCTAssertGreaterThan(textView?.frame.height ?? 0, 0)
+        XCTAssertTrue(textView?.textContainer?.widthTracksTextView ?? false)
+        XCTAssertTrue(textView?.isVerticallyResizable ?? false)
     }
 }

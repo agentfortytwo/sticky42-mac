@@ -4,6 +4,11 @@ import Carbon
 /// Registers the two global shortcuts with Carbon's
 /// RegisterEventHotKey. That API is sandbox-safe and needs no
 /// Accessibility or Input Monitoring permission.
+///
+/// Registration is exclusive: if another app already holds a
+/// combination exclusively, registration fails visibly instead of
+/// succeeding silently while never delivering an event (the
+/// Build 1 behaviour, where the shortcuts simply did nothing).
 final class HotKeyManager {
     enum Action: UInt32 {
         case newSticky = 1
@@ -14,6 +19,10 @@ final class HotKeyManager {
 
     private var hotKeyRefs: [Action: EventHotKeyRef] = [:]
     private var eventHandler: EventHandlerRef?
+    /// The last requested pair, so a pause (while a new shortcut is
+    /// being recorded) can be resumed without the caller restating it.
+    private var current: (newSticky: Shortcut, fromClipboard: Shortcut)?
+    private(set) var isPaused = false
 
     /// Registers both shortcuts, replacing any previous registration.
     /// Returns the actions that could not be registered, for example
@@ -22,6 +31,8 @@ final class HotKeyManager {
     func register(newSticky: Shortcut, fromClipboard: Shortcut) -> [Action] {
         installEventHandlerIfNeeded()
         unregisterAll()
+        current = (newSticky, fromClipboard)
+        isPaused = false
         var failed: [Action] = []
         if !register(shortcut: newSticky, action: .newSticky) {
             failed.append(.newSticky)
@@ -30,6 +41,26 @@ final class HotKeyManager {
             failed.append(.fromClipboard)
         }
         return failed
+    }
+
+    /// Temporarily unregisters both shortcuts, for example while the
+    /// user records a new combination and the recorder must receive
+    /// the key press instead of the global shortcut firing.
+    func pause() {
+        guard !isPaused else { return }
+        isPaused = true
+        unregisterAll()
+    }
+
+    /// Re-registers the pair from before the pause. Returns the
+    /// actions that could not be registered, like `register`.
+    @discardableResult
+    func resume() -> [Action] {
+        guard isPaused, let current = current else { return [] }
+        return register(
+            newSticky: current.newSticky,
+            fromClipboard: current.fromClipboard
+        )
     }
 
     func unregisterAll() {
@@ -49,7 +80,7 @@ final class HotKeyManager {
             shortcut.modifiers,
             hotKeyID,
             GetEventDispatcherTarget(),
-            0,
+            OptionBits(kEventHotKeyExclusive),
             &ref
         )
         guard status == noErr, let ref = ref else {

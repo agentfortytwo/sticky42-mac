@@ -8,35 +8,23 @@ struct StickyTextView: NSViewRepresentable {
     @Binding var text: String
     var focusOnAppear: Bool
 
+    /// The one text colour used everywhere in a sticky: dark on the
+    /// pastel sticky colours, independent of the system appearance.
+    static let textColor = NSColor(calibratedWhite: 0.12, alpha: 1)
+    static let font = NSFont.systemFont(ofSize: 14)
+
     func makeCoordinator() -> Coordinator {
         Coordinator(text: $text)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let textView = NSTextView()
+        let scrollView = Self.makeScrollableTextView()
+        guard let textView = scrollView.documentView as? NSTextView else {
+            return scrollView
+        }
         textView.delegate = context.coordinator
-        textView.isEditable = true
-        textView.isSelectable = true
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.drawsBackground = false
-        textView.font = NSFont.systemFont(ofSize: 14)
-        textView.textColor = NSColor(calibratedWhite: 0.12, alpha: 1)
-        textView.textContainerInset = NSSize(width: 8, height: 8)
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.isContinuousSpellCheckingEnabled = true
         textView.string = text
         context.coordinator.applyLinkAttributes(to: textView)
-
-        let scrollView = NSScrollView()
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.documentView = textView
 
         if focusOnAppear {
             DispatchQueue.main.async {
@@ -51,6 +39,7 @@ struct StickyTextView: NSViewRepresentable {
             return
         }
         context.coordinator.text = $text
+        Self.fitTextViewHeight(textView, in: scrollView)
         if textView.string != text {
             let selection = textView.selectedRange()
             textView.string = text
@@ -61,8 +50,88 @@ struct StickyTextView: NSViewRepresentable {
         }
     }
 
+    /// Builds the scroll view with a correctly sized text view.
+    ///
+    /// The text view must start with a real frame, track the scroll
+    /// view's width and grow vertically with its content. Creating
+    /// it with a zero frame (the Build 1 bug) leaves the glyphs
+    /// clipped away and clicks landing outside the text view, so
+    /// typed text is stored but invisible and an existing sticky
+    /// cannot be clicked into.
+    static func makeScrollableTextView() -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.contentView = StickyClipView()
+        scrollView.contentView.drawsBackground = false
+
+        let contentSize = NSSize(width: 280, height: 210)
+        let textView = NSTextView(
+            frame: NSRect(origin: .zero, size: contentSize)
+        )
+        textView.minSize = NSSize(width: 0, height: contentSize.height)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(
+            width: contentSize.width,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.textContainer?.widthTracksTextView = true
+
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.font = font
+        textView.textColor = textColor
+        textView.insertionPointColor = textColor
+        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isContinuousSpellCheckingEnabled = true
+        textView.typingAttributes = [
+            .font: font,
+            .foregroundColor: textColor,
+        ]
+
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    /// Keeps the text view at least as tall as the visible area, so
+    /// the whole sticky body is clickable, not only the lines that
+    /// already contain text.
+    private static func fitTextViewHeight(
+        _ textView: NSTextView,
+        in scrollView: NSScrollView
+    ) {
+        let clipHeight = scrollView.contentView.bounds.height
+        guard clipHeight > 0 else { return }
+        textView.minSize = NSSize(width: 0, height: clipHeight)
+        if textView.frame.height < clipHeight {
+            var frame = textView.frame
+            frame.size.height = clipHeight
+            textView.frame = frame
+        }
+    }
+
     final class Coordinator: NSObject, NSTextViewDelegate {
         var text: Binding<String>
+
+        /// Set while a marked-text composition (dead keys, IME) is
+        /// active; link formatting then waits until it ends, because
+        /// rewriting attributes mid-composition can break it.
+        private var formattingPending = false
 
         init(text: Binding<String>) {
             self.text = text
@@ -73,7 +142,24 @@ struct StickyTextView: NSViewRepresentable {
                 return
             }
             text.wrappedValue = textView.string
-            applyLinkAttributes(to: textView)
+            if textView.hasMarkedText() {
+                formattingPending = true
+                return
+            }
+            formattingPending = false
+            applyLinkAttributes(to: textView, in: editedRange(of: textView))
+        }
+
+        /// Called when a composition ends without a further text
+        /// change; applies the formatting that was held back.
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard formattingPending,
+                  let textView = notification.object as? NSTextView,
+                  !textView.hasMarkedText() else {
+                return
+            }
+            formattingPending = false
+            applyLinkAttributes(to: textView, in: editedRange(of: textView))
         }
 
         func textView(
@@ -92,40 +178,91 @@ struct StickyTextView: NSViewRepresentable {
             return false
         }
 
-        func applyLinkAttributes(to textView: NSTextView) {
+        /// The paragraph around the cursor. Links never span a
+        /// newline, so re-formatting that paragraph after an edit is
+        /// enough; the whole text is only formatted on load and on
+        /// external changes.
+        private func editedRange(of textView: NSTextView) -> NSRange {
+            let nsText = textView.string as NSString
+            let location = min(
+                textView.selectedRange().location,
+                nsText.length
+            )
+            return nsText.paragraphRange(
+                for: NSRange(location: location, length: 0)
+            )
+        }
+
+        /// Applies the base font/colour and link attributes. With no
+        /// range given the whole text is formatted; otherwise only
+        /// that range (clamped to the text) is touched.
+        func applyLinkAttributes(
+            to textView: NSTextView,
+            in range: NSRange? = nil
+        ) {
             guard let storage = textView.textStorage else { return }
             let fullRange = NSRange(location: 0, length: storage.length)
+            let target = range.map {
+                NSIntersectionRange($0, fullRange)
+            } ?? fullRange
+
             storage.beginEditing()
-            storage.removeAttribute(.link, range: fullRange)
-            storage.removeAttribute(.underlineStyle, range: fullRange)
-            storage.addAttribute(
-                .font,
-                value: NSFont.systemFont(ofSize: 14),
-                range: fullRange
-            )
-            storage.addAttribute(
-                .foregroundColor,
-                value: NSColor(calibratedWhite: 0.12, alpha: 1),
-                range: fullRange
-            )
-            for link in LinkDetector.links(in: storage.string) {
-                storage.addAttribute(.link, value: link.url, range: link.range)
+            if target.length > 0 {
+                storage.removeAttribute(.link, range: target)
+                storage.removeAttribute(.underlineStyle, range: target)
                 storage.addAttribute(
-                    .underlineStyle,
-                    value: NSUnderlineStyle.single.rawValue,
-                    range: link.range
+                    .font,
+                    value: StickyTextView.font,
+                    range: target
                 )
                 storage.addAttribute(
                     .foregroundColor,
-                    value: NSColor.systemBlue,
-                    range: link.range
+                    value: StickyTextView.textColor,
+                    range: target
                 )
+                let substring = (storage.string as NSString)
+                    .substring(with: target)
+                for link in LinkDetector.links(in: substring) {
+                    let linkRange = NSRange(
+                        location: target.location + link.range.location,
+                        length: link.range.length
+                    )
+                    storage.addAttribute(.link, value: link.url, range: linkRange)
+                    storage.addAttribute(
+                        .underlineStyle,
+                        value: NSUnderlineStyle.single.rawValue,
+                        range: linkRange
+                    )
+                    storage.addAttribute(
+                        .foregroundColor,
+                        value: NSColor.systemBlue,
+                        range: linkRange
+                    )
+                }
             }
             storage.endEditing()
             textView.typingAttributes = [
-                .font: NSFont.systemFont(ofSize: 14),
-                .foregroundColor: NSColor(calibratedWhite: 0.12, alpha: 1),
+                .font: StickyTextView.font,
+                .foregroundColor: StickyTextView.textColor,
             ]
         }
+    }
+}
+
+/// Clip view for the sticky editor. A click below the text (where
+/// the clip view, not the text view, is hit) still focuses the text
+/// view and puts the cursor at the end, so the whole sticky body
+/// behaves like one text field.
+final class StickyClipView: NSClipView {
+    override func mouseDown(with event: NSEvent) {
+        if let scrollView = superview as? NSScrollView,
+           let textView = scrollView.documentView as? NSTextView {
+            window?.makeFirstResponder(textView)
+            let length = (textView.string as NSString).length
+            textView.setSelectedRange(
+                NSRange(location: length, length: 0)
+            )
+        }
+        super.mouseDown(with: event)
     }
 }

@@ -6,10 +6,22 @@ import Foundation
 final class StickyStore: ObservableObject {
     @Published private(set) var stickies: [Sticky] = []
     @Published private(set) var settings: AppSettings = .default
-    /// Set when a corrupt store file was quarantined at launch.
+    /// Set when a corrupt or newer-format store file was quarantined
+    /// at launch.
     @Published private(set) var storageWarning: String?
+    /// Set when saving failed, or when saving is blocked because the
+    /// existing store file must not be overwritten. Shown as a
+    /// banner in the overview instead of failing silently.
+    @Published private(set) var saveWarning: String?
+    /// True when the existing store file could neither be read nor
+    /// moved aside; nothing is saved this run, so the file and the
+    /// data in it stay untouched.
+    @Published private(set) var isSavingBlocked = false
     /// Set when a global shortcut could not be registered.
     @Published var hotKeyWarning: String?
+    /// Human-readable shortcut state for the overview settings:
+    /// which combinations are active, when registration succeeded.
+    @Published var hotKeyStatus: String?
 
     private(set) var hasLaunchedBefore = false
 
@@ -31,6 +43,36 @@ final class StickyStore: ObservableObject {
                 + "moved aside as \(backup.lastPathComponent) in the "
                 + "Sticky42 data folder, so nothing was overwritten. "
                 + "Sticky42 started with an empty list."
+        case .quarantinedUnsupportedVersion(let version, let backup):
+            storageWarning =
+                "Your sticky data uses format version \(version), which "
+                + "this version of Sticky42 does not understand yet. "
+                + "The file was moved aside as "
+                + "\(backup.lastPathComponent) in the Sticky42 data "
+                + "folder, so nothing was overwritten. Sticky42 "
+                + "started with an empty list."
+            // The data exists and the app has run before; do not
+            // treat this as a first launch with a welcome sticky.
+            hasLaunchedBefore = true
+        case .unreadableFileBlocked:
+            isSavingBlocked = true
+            hasLaunchedBefore = true
+            saveWarning =
+                "Your previous sticky data could not be read and could "
+                + "not be moved aside, so Sticky42 will not save "
+                + "anything this time — your existing file stays "
+                + "untouched. Quit Sticky42, move store.json in the "
+                + "Sticky42 data folder aside by hand, then start "
+                + "Sticky42 again."
+        case .unsupportedVersionBlocked(let version):
+            isSavingBlocked = true
+            hasLaunchedBefore = true
+            saveWarning =
+                "Your sticky data uses format version \(version), which "
+                + "this version of Sticky42 does not understand yet, "
+                + "and the file could not be moved aside. Sticky42 "
+                + "will not save anything this time, so your existing "
+                + "file stays untouched. Please update Sticky42."
         }
     }
 
@@ -100,11 +142,18 @@ final class StickyStore: ObservableObject {
         storageWarning = nil
     }
 
+    func dismissSaveWarning() {
+        // A blocked-save warning stays: dismissing it would hide
+        // that nothing is being saved while the cause persists.
+        guard !isSavingBlocked else { return }
+        saveWarning = nil
+    }
+
     /// Writes immediately; called on quit so nothing is lost.
     func saveNow() {
         saveWorkItem?.cancel()
         saveWorkItem = nil
-        storage.save(currentData)
+        performSave()
     }
 
     private var currentData: StoreData {
@@ -127,10 +176,26 @@ final class StickyStore: ObservableObject {
     private func scheduleSave() {
         saveWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            self.storage.save(self.currentData)
+            self?.performSave()
         }
         saveWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: workItem)
+    }
+
+    private func performSave() {
+        if isSavingBlocked {
+            // The warning from launch already explains this; keep it
+            // visible instead of overwriting or failing silently.
+            return
+        }
+        if storage.save(currentData) {
+            saveWarning = nil
+        } else {
+            saveWarning =
+                "Your stickies could not be saved. They are still here "
+                + "for now, but may be lost when Sticky42 quits. "
+                + "Please check that the Sticky42 data folder is "
+                + "writable."
+        }
     }
 }

@@ -77,31 +77,6 @@ if [ -z "$COMMIT" ] && [ -n "$GIT" ]; then
 fi
 
 # --- .git files, no git binary needed ---------------------------
-# --- generated BuildInfo.json in the app bundle -----------------
-# Written even when the plist stamp fails; About prefers it.
-JSON_WRITTEN=0
-SEEN_JSON=""
-for bundle in "$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME" \
-              "$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME"; do
-    case "$bundle" in
-        /*/*) ;;
-        *) continue ;;
-    esac
-    case " $SEEN_JSON " in
-        *" $bundle "*) continue ;;
-    esac
-    SEEN_JSON="$SEEN_JSON $bundle"
-    if mkdir -p "$bundle" 2>/dev/null && \
-       printf '{"build":"%s","commit":"%s"}\n' \
-           "$BUILD" "$COMMIT" > "$bundle/BuildInfo.json" 2>/dev/null; then
-        JSON_WRITTEN=1
-        echo "Wrote $bundle/BuildInfo.json: build=${BUILD:-unknown} commit=${COMMIT:-unknown} source=${SOURCE:-none}"
-    fi
-done
-if [ "$JSON_WRITTEN" -eq 0 ]; then
-    echo "warning: Stamp Build Info could not write BuildInfo.json into the app bundle (TARGET_BUILD_DIR=$TARGET_BUILD_DIR BUILT_PRODUCTS_DIR=$BUILT_PRODUCTS_DIR FULL_PRODUCT_NAME=$FULL_PRODUCT_NAME)"
-fi
-
 if [ -z "$COMMIT" ]; then
     GIT_DIR="$SRCROOT/.git"
     # Worktree/submodule: .git is a file pointing at the real dir.
@@ -140,6 +115,36 @@ if [ -z "$COMMIT" ]; then
     fi
 fi
 
+# --- generated BuildInfo.json in Contents/Resources -------------
+# Written only after every commit source above (CI, git binary,
+# .git files) had its chance, and into Contents/Resources, never
+# the bundle root: unsealed files in the .app root fail code
+# signing. A stale root copy from an older build is removed.
+# Written even when the plist stamp fails; About prefers it.
+JSON_WRITTEN=0
+SEEN_JSON=""
+for bundle in "$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME" \
+              "$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME"; do
+    case "$bundle" in
+        /*/*) ;;
+        *) continue ;;
+    esac
+    case " $SEEN_JSON " in
+        *" $bundle "*) continue ;;
+    esac
+    SEEN_JSON="$SEEN_JSON $bundle"
+    rm -f "$bundle/BuildInfo.json" 2>/dev/null
+    if mkdir -p "$bundle/Contents/Resources" 2>/dev/null && \
+       printf '{"build":"%s","commit":"%s"}\n' \
+           "$BUILD" "$COMMIT" > "$bundle/Contents/Resources/BuildInfo.json" 2>/dev/null; then
+        JSON_WRITTEN=1
+        echo "Wrote $bundle/Contents/Resources/BuildInfo.json: build=${BUILD:-unknown} commit=${COMMIT:-unknown} source=${SOURCE:-none}"
+    fi
+done
+if [ "$JSON_WRITTEN" -eq 0 ]; then
+    echo "warning: Stamp Build Info could not write Contents/Resources/BuildInfo.json into the app bundle (TARGET_BUILD_DIR=$TARGET_BUILD_DIR BUILT_PRODUCTS_DIR=$BUILT_PRODUCTS_DIR FULL_PRODUCT_NAME=$FULL_PRODUCT_NAME)"
+fi
+
 # --- stamp every candidate plist --------------------------------
 stamp_plist() {
     plist="$1"
@@ -174,8 +179,8 @@ SEEN=""
 for plist in \
     "$TARGET_BUILD_DIR/$INFOPLIST_PATH" \
     "$BUILT_PRODUCTS_DIR/$INFOPLIST_PATH" \
-    "$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME/Info.plist" \
-    "$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME/Info.plist"; do
+    "$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME/Contents/Info.plist" \
+    "$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME/Contents/Info.plist"; do
     case "$plist" in
         /*) ;;
         *) continue ;;

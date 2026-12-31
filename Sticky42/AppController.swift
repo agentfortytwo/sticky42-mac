@@ -17,8 +17,17 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
 
     // MARK: - Launch
 
+    /// Posted when the overview window closes, so an in-progress
+    /// shortcut recording is cancelled instead of leaking its
+    /// event monitor and leaving the global shortcuts paused.
+    static let overviewWillCloseNotification = Notification.Name(
+        "Sticky42OverviewWillClose"
+    )
+
     func applicationDidFinishLaunching() {
         DiagnosticLog.log("Sticky42 launched, \(BuildInfo.displayString)")
+
+        installMainMenu()
 
         serviceProvider = ServiceProvider(controller: self)
         NSApp.servicesProvider = serviceProvider
@@ -36,9 +45,10 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         }
         registerHotKeys()
 
-        syncLaunchAtLogin()
+        let isFirstLaunch = !store.hasLaunchedBefore
+        syncLaunchAtLogin(isFirstLaunch: isFirstLaunch)
 
-        if !store.hasLaunchedBefore {
+        if isFirstLaunch {
             store.markLaunched()
             let welcome = store.addSticky(text: Self.welcomeText)
             showStickyWindow(for: welcome.id, focus: false)
@@ -270,6 +280,18 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         return true
     }
 
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              window === overviewWindow else {
+            return
+        }
+        NotificationCenter.default.post(
+            name: Self.overviewWillCloseNotification,
+            object: nil
+        )
+        resumeHotKeys()
+    }
+
     func windowDidMove(_ notification: Notification) {
         saveFrame(from: notification)
     }
@@ -313,12 +335,92 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             )
             window.title = "Sticky42 Overview"
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.contentView = NSHostingView(rootView: view)
             window.center()
             overviewWindow = window
         }
         NSApp.activate(ignoringOtherApps: true)
         overviewWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - Main menu
+
+    /// A menu-bar app still needs a main menu: without an Edit menu
+    /// AppKit has nowhere to route Command-C/V/X/Z/A, so those
+    /// shortcuts do nothing in the stickies. Edit and Window items
+    /// have no target, so the first responder (the text view, the
+    /// key window) handles them.
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenu = NSMenu(title: "Sticky42")
+        let about = NSMenuItem(
+            title: "About Sticky42",
+            action: #selector(showOverview),
+            keyEquivalent: ""
+        )
+        about.target = self
+        appMenu.addItem(about)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(
+            title: "Quit Sticky42",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        ))
+        let appItem = NSMenuItem()
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(
+            title: "Undo",
+            action: NSSelectorFromString("undo:"),
+            keyEquivalent: "z"
+        ))
+        editMenu.addItem(NSMenuItem(
+            title: "Redo",
+            action: NSSelectorFromString("redo:"),
+            keyEquivalent: "Z"
+        ))
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(
+            title: "Cut",
+            action: NSSelectorFromString("cut:"),
+            keyEquivalent: "x"
+        ))
+        editMenu.addItem(NSMenuItem(
+            title: "Copy",
+            action: NSSelectorFromString("copy:"),
+            keyEquivalent: "c"
+        ))
+        editMenu.addItem(NSMenuItem(
+            title: "Paste",
+            action: NSSelectorFromString("paste:"),
+            keyEquivalent: "v"
+        ))
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(
+            title: "Select All",
+            action: NSSelectorFromString("selectAll:"),
+            keyEquivalent: "a"
+        ))
+        let editItem = NSMenuItem()
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(
+            title: "Close",
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        ))
+        let windowItem = NSMenuItem()
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
     }
 
     // MARK: - Menu bar
@@ -437,9 +539,33 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             newSticky: store.settings.newStickyShortcut,
             fromClipboard: store.settings.fromClipboardShortcut
         )
+        updateHotKeyState(failed: failed)
+    }
+
+    /// Pauses the global shortcuts while a new combination is being
+    /// recorded, so the recorder receives the key press.
+    func pauseHotKeys() {
+        hotKeyManager.pause()
+    }
+
+    /// Resumes the global shortcuts after recording ends, however it
+    /// ends (recorded, cancelled, target switched, overview closed).
+    func resumeHotKeys() {
+        guard hotKeyManager.isPaused else { return }
+        updateHotKeyState(failed: hotKeyManager.resume())
+    }
+
+    private func updateHotKeyState(failed: [HotKeyManager.Action]) {
         if failed.isEmpty {
             store.hotKeyWarning = nil
+            store.hotKeyStatus =
+                "Shortcuts active: "
+                + "\(store.settings.newStickyShortcut.displayString) "
+                + "for a new sticky, "
+                + "\(store.settings.fromClipboardShortcut.displayString) "
+                + "for a sticky from the clipboard."
         } else {
+            store.hotKeyStatus = nil
             let names = failed.map { action -> String in
                 switch action {
                 case .newSticky:
@@ -457,8 +583,13 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
 
     // MARK: - Launch at login
 
-    private func syncLaunchAtLogin() {
-        if store.settings.launchAtLogin,
+    /// Registers launch-at-login only on the very first launch.
+    /// Afterwards the SMAppService status is the truth and the
+    /// toggle reflects it, so switching Sticky42 off in System
+    /// Settings is respected instead of being undone on next launch.
+    private func syncLaunchAtLogin(isFirstLaunch: Bool) {
+        if isFirstLaunch,
+           store.settings.launchAtLogin,
            SMAppService.mainApp.status != .enabled {
             do {
                 try SMAppService.mainApp.register()
