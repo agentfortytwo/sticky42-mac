@@ -22,6 +22,9 @@ final class StickyStore: ObservableObject {
     /// Human-readable shortcut state for the overview settings:
     /// which combinations are active, when registration succeeded.
     @Published var hotKeyStatus: String?
+    /// Set when registering or unregistering launch-at-login failed,
+    /// so the failure is visible instead of only in the log.
+    @Published var autostartWarning: String?
 
     private(set) var hasLaunchedBefore = false
 
@@ -33,6 +36,7 @@ final class StickyStore: ObservableObject {
 
     init(storage: Storage = Storage()) {
         self.storage = storage
+        var persistAfterQuarantine = false
         switch storage.load() {
         case .loaded(let data):
             stickies = data.stickies
@@ -45,6 +49,7 @@ final class StickyStore: ObservableObject {
             // file must not trigger a first launch (welcome sticky,
             // launch-at-login registration).
             hasLaunchedBefore = true
+            persistAfterQuarantine = true
             storageWarning =
                 "Your previous sticky data could not be read and was "
                 + "moved aside as \(backup.lastPathComponent) in the "
@@ -70,6 +75,18 @@ final class StickyStore: ObservableObject {
                 + "will not save anything this time, so nothing is "
                 + "moved or overwritten. Please update Sticky42 to "
                 + "see your stickies again."
+        }
+        if persistAfterQuarantine {
+            // Write the recovered state (empty list, current
+            // settings, hasLaunchedBefore) right away. Without this,
+            // quitting without any change would leave no store file
+            // behind — the corrupt one was moved aside — and the
+            // launch after next would look like a first launch again,
+            // with a welcome sticky and launch-at-login registration.
+            // The blocked cases above never reach this: saving stays
+            // blocked there and the existing file is untouched.
+            hasUnsavedChanges = true
+            performSave()
         }
     }
 

@@ -126,14 +126,25 @@ struct Shortcut: Codable, Equatable {
         modifiers & (Self.controlModifier | Self.optionModifier | Self.commandModifier) != 0
     }
 
-    /// Human-readable form such as "⌃⌥N".
+    /// Human-readable form such as "⌃⌥N". The key name falls back
+    /// to the ANSI layout; pass the character the key produces in
+    /// the current keyboard layout when it is known, so a German
+    /// Command-Z does not display as Command-Y.
     var displayString: String {
+        displayString(character: nil)
+    }
+
+    func displayString(character: String?) -> String {
         var result = ""
         if modifiers & Self.controlModifier != 0 { result += "⌃" }
         if modifiers & Self.optionModifier != 0 { result += "⌥" }
         if modifiers & Self.shiftModifier != 0 { result += "⇧" }
         if modifiers & Self.commandModifier != 0 { result += "⌘" }
-        result += Self.keyName(for: keyCode)
+        if let character = character, character.count == 1 {
+            result += character.uppercased()
+        } else {
+            result += Self.keyName(for: keyCode)
+        }
         return result
     }
 
@@ -172,33 +183,70 @@ enum ShortcutValidation {
     /// and break Copy/Paste/Undo/Quit/Close everywhere, so they are
     /// rejected as global shortcuts. Adding Control or Option makes
     /// a combination fine again.
-    static func isReservedMenuShortcut(_ shortcut: Shortcut) -> Bool {
-        // ANSI virtual key codes: A, C, Q, V, W, X, Z.
-        let menuKeyCodes: Set<UInt32> = [0, 8, 12, 9, 13, 7, 6]
-        guard menuKeyCodes.contains(shortcut.keyCode) else {
-            return false
+    ///
+    /// The check runs on the character the key produces in the
+    /// current keyboard layout, not on fixed ANSI key codes: on a
+    /// German QWERTZ layout Command-Z is physical key code 16 and
+    /// Command-Y is key code 6, so an ANSI table would let the real
+    /// Undo shortcut through and reject Command-Y instead. When no
+    /// character is known, the ANSI key name is the fallback.
+    static func isReservedMenuShortcut(
+        _ shortcut: Shortcut,
+        character: String? = nil
+    ) -> Bool {
+        let key: String
+        if let character = character, character.count == 1 {
+            key = character.lowercased()
+        } else {
+            let name = Shortcut.keyName(for: shortcut.keyCode)
+            guard name.count == 1 else { return false }
+            key = name.lowercased()
         }
         if shortcut.modifiers == Shortcut.commandModifier {
-            return true
+            return ["c", "v", "x", "z", "a", "q", "w"].contains(key)
         }
         // Redo is Command-Shift-Z.
-        return shortcut.keyCode == 6
+        return key == "z"
             && shortcut.modifiers
                 == Shortcut.commandModifier | Shortcut.shiftModifier
     }
 
-    /// Validates a candidate shortcut against the other configured one.
-    static func validate(candidate: Shortcut, other: Shortcut) -> Result {
+    /// Validates a candidate shortcut against the other configured
+    /// one. `character` is the character the candidate key produces
+    /// in the current layout, when known (recorder event or layout
+    /// lookup); it drives the menu-shortcut check above.
+    static func validate(
+        candidate: Shortcut,
+        other: Shortcut,
+        character: String? = nil
+    ) -> Result {
         if !candidate.hasRequiredModifier {
             return .missingModifier
         }
-        if isReservedMenuShortcut(candidate) {
+        if isReservedMenuShortcut(candidate, character: character) {
             return .conflictsWithMenu
         }
         if candidate == other {
             return .conflictsWithOther
         }
         return .ok
+    }
+
+    /// The configured shortcuts that are reserved menu combinations
+    /// in the current layout. Stored shortcuts are checked with this
+    /// before registering, so a combination saved before the check
+    /// existed (or under another layout) is never registered.
+    static func reservedMenuShortcuts(
+        in settings: AppSettings,
+        characterForKeyCode: (UInt32) -> String?
+    ) -> [Shortcut] {
+        [settings.newStickyShortcut, settings.fromClipboardShortcut]
+            .filter {
+                isReservedMenuShortcut(
+                    $0,
+                    character: characterForKeyCode($0.keyCode)
+                )
+            }
     }
 }
 

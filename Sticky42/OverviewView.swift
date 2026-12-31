@@ -51,6 +51,11 @@ struct OverviewView: View {
                         store.hotKeyWarning = nil
                     }
                 }
+                if let warning = store.autostartWarning {
+                    warningBanner(warning) {
+                        store.autostartWarning = nil
+                    }
+                }
 
                 stickiesSection
                 Divider()
@@ -317,10 +322,14 @@ struct OverviewView: View {
                     recordingTarget = target
                     controller.pauseHotKeys()
                 },
-                onRecord: { candidate in
+                onRecord: { candidate, character in
                     recordingTarget = nil
                     controller.resumeHotKeys()
-                    applyShortcut(candidate, target: target)
+                    applyShortcut(
+                        candidate,
+                        character: character,
+                        target: target
+                    )
                 },
                 onCancel: {
                     recordingTarget = nil
@@ -330,12 +339,20 @@ struct OverviewView: View {
         }
     }
 
-    private func applyShortcut(_ candidate: Shortcut, target: ShortcutTarget) {
+    private func applyShortcut(
+        _ candidate: Shortcut,
+        character: String?,
+        target: ShortcutTarget
+    ) {
         var settings = store.settings
         let other = target == .newSticky
             ? settings.fromClipboardShortcut
             : settings.newStickyShortcut
-        switch ShortcutValidation.validate(candidate: candidate, other: other) {
+        switch ShortcutValidation.validate(
+            candidate: candidate,
+            other: other,
+            character: character
+        ) {
         case .ok:
             if target == .newSticky {
                 settings.newStickyShortcut = candidate
@@ -352,7 +369,8 @@ struct OverviewView: View {
                 "That shortcut is already used for the other action. Nothing was changed."
         case .conflictsWithMenu:
             shortcutMessage =
-                "\(candidate.displayString) is a menu shortcut (Copy, Paste, "
+                "\(candidate.displayString(character: character)) "
+                + "is a menu shortcut (Copy, Paste, "
                 + "Undo, Quit, Close …). As a global shortcut it would "
                 + "block that everywhere, so it cannot be used. "
                 + "Nothing was changed."
@@ -425,12 +443,15 @@ struct OverviewView: View {
     }
 }
 
-/// A button that records the next key combination pressed.
+/// A button that records the next key combination pressed. The
+/// recorded character (in the current keyboard layout) travels
+/// with the shortcut, so validation can tell a German Command-Z
+/// from Command-Y.
 struct ShortcutRecorderButton: View {
     var shortcut: Shortcut
     var isRecording: Bool
     var onStartRecording: () -> Void
-    var onRecord: (Shortcut) -> Void
+    var onRecord: (Shortcut, String?) -> Void
     var onCancel: () -> Void
 
     @State private var monitor: Any?
@@ -473,7 +494,7 @@ struct ShortcutRecorderButton: View {
                 modifiers: modifiers
             )
             stopMonitor()
-            onRecord(candidate)
+            onRecord(candidate, event.charactersIgnoringModifiers)
             return nil
         }
     }

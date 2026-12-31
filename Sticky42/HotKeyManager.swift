@@ -20,24 +20,30 @@ final class HotKeyManager {
     private var hotKeyRefs: [Action: EventHotKeyRef] = [:]
     private var eventHandler: EventHandlerRef?
     /// The last requested pair, so a pause (while a new shortcut is
-    /// being recorded) can be resumed without the caller restating it.
-    private var current: (newSticky: Shortcut, fromClipboard: Shortcut)?
+    /// being recorded) can be resumed without the caller restating
+    /// it. Either side can be nil when that shortcut must not be
+    /// registered at all (a reserved menu combination).
+    private var current: (newSticky: Shortcut?, fromClipboard: Shortcut?)?
     private(set) var isPaused = false
 
     /// Registers both shortcuts, replacing any previous registration.
-    /// Returns the actions that could not be registered, for example
-    /// because another app already owns the combination.
+    /// A nil shortcut is skipped entirely (reserved menu
+    /// combination). Returns the actions that could not be
+    /// registered, for example because another app already owns the
+    /// combination.
     @discardableResult
-    func register(newSticky: Shortcut, fromClipboard: Shortcut) -> [Action] {
+    func register(newSticky: Shortcut?, fromClipboard: Shortcut?) -> [Action] {
         installEventHandlerIfNeeded()
         unregisterAll()
         current = (newSticky, fromClipboard)
         isPaused = false
         var failed: [Action] = []
-        if !register(shortcut: newSticky, action: .newSticky) {
+        if let newSticky = newSticky,
+           !register(shortcut: newSticky, action: .newSticky) {
             failed.append(.newSticky)
         }
-        if !register(shortcut: fromClipboard, action: .fromClipboard) {
+        if let fromClipboard = fromClipboard,
+           !register(shortcut: fromClipboard, action: .fromClipboard) {
             failed.append(.fromClipboard)
         }
         return failed
@@ -135,6 +141,54 @@ final class HotKeyManager {
         )
         if status != noErr {
             DiagnosticLog.error("InstallEventHandler failed with status \(status)")
+        }
+    }
+}
+
+/// Translates a virtual key code to the character it produces in
+/// the current keyboard layout, so shortcut checks and labels follow
+/// the user's layout (German QWERTZ swaps the Z and Y positions
+/// compared to ANSI) instead of a fixed US table.
+enum KeyboardLayout {
+    static func character(forKeyCode keyCode: UInt32) -> String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?
+            .takeRetainedValue(),
+            let layoutPointer = TISGetInputSourceProperty(
+                source,
+                kTISPropertyUnicodeKeyLayoutData
+            )
+        else {
+            return nil
+        }
+        let layoutData = Unmanaged<CFData>
+            .fromOpaque(layoutPointer)
+            .takeUnretainedValue() as Data
+        return layoutData.withUnsafeBytes {
+            (rawBuffer: UnsafeRawBufferPointer) -> String? in
+            guard let baseAddress = rawBuffer.baseAddress else {
+                return nil
+            }
+            let layout = baseAddress
+                .assumingMemoryBound(to: UCKeyboardLayout.self)
+            var deadKeyState: UInt32 = 0
+            var characters = [UniChar](repeating: 0, count: 4)
+            var length = 0
+            let status = UCKeyTranslate(
+                layout,
+                UInt16(keyCode),
+                UInt16(kUCKeyActionDown),
+                0,
+                UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                &deadKeyState,
+                characters.count,
+                &length,
+                &characters
+            )
+            guard status == noErr, length > 0 else {
+                return nil
+            }
+            return String(utf16CodeUnits: characters, count: length)
         }
     }
 }

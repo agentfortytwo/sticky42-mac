@@ -23,7 +23,13 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     private var overviewWindow: NSWindow?
     private var serviceProvider: ServiceProvider?
     private var warningCancellable: AnyCancellable?
-    private var lastPresentedWarning: String?
+    /// Warnings already shown in an alert and still present; a
+    /// warning alerts again only after it has cleared and returned.
+    private var presentedWarnings: Set<String> = []
+    /// Warnings waiting for the alert currently on screen to close,
+    /// so a second warning is never lost behind the first.
+    private var pendingWarnings: [String] = []
+    private var isShowingWarningAlert = false
 
     // MARK: - Launch
 
@@ -72,34 +78,78 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     /// Warnings must not hide in the overview, which the user may
-    /// never open: every new storage/save/shortcut warning is also
-    /// shown as an alert, once per distinct message.
+    /// never open: every new storage/save/shortcut/autostart warning
+    /// is also shown as an alert, once per distinct message.
+    /// Warnings that arrive together share one alert as a list, and
+    /// one that arrives while an alert is on screen waits in a
+    /// queue instead of being hidden behind it.
     private func presentWarningsDirectly() {
-        warningCancellable = Publishers.CombineLatest3(
+        warningCancellable = Publishers.CombineLatest4(
             store.$storageWarning,
             store.$saveWarning,
-            store.$hotKeyWarning
+            store.$hotKeyWarning,
+            store.$autostartWarning
         )
-        .map { storage, save, hotKey in storage ?? save ?? hotKey }
-        .sink { [weak self] warning in
+        .map { storage, save, hotKey, autostart in
+            [storage, save, hotKey, autostart].compactMap { $0 }
+        }
+        .sink { [weak self] warnings in
             guard let self = self else { return }
-            guard let warning = warning else {
-                self.lastPresentedWarning = nil
-                return
-            }
-            guard warning != self.lastPresentedWarning else { return }
-            self.lastPresentedWarning = warning
-            DispatchQueue.main.async { [weak self] in
-                self?.showWarningAlert(warning)
-            }
+            // A warning that has cleared may alert again if it
+            // returns later.
+            self.presentedWarnings.formIntersection(Set(warnings))
+            let fresh = Self.freshWarnings(
+                current: warnings,
+                presented: self.presentedWarnings,
+                pending: self.pendingWarnings
+            )
+            guard !fresh.isEmpty else { return }
+            self.pendingWarnings.append(contentsOf: fresh)
+            self.presentPendingWarnings()
         }
     }
 
-    private func showWarningAlert(_ warning: String) {
+    /// Warnings in `current` that have neither been presented nor
+    /// are already queued, in order, without duplicates.
+    static func freshWarnings(
+        current: [String],
+        presented: Set<String>,
+        pending: [String]
+    ) -> [String] {
+        var seen = presented.union(pending)
+        var fresh: [String] = []
+        for warning in current where !seen.contains(warning) {
+            seen.insert(warning)
+            fresh.append(warning)
+        }
+        return fresh
+    }
+
+    private func presentPendingWarnings() {
+        guard !isShowingWarningAlert, !pendingWarnings.isEmpty else {
+            return
+        }
+        isShowingWarningAlert = true
+        let batch = pendingWarnings
+        pendingWarnings = []
+        presentedWarnings.formUnion(batch)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.showWarningAlert(batch)
+            self.isShowingWarningAlert = false
+            // Anything that arrived while this alert was on screen
+            // is presented next, combined the same way.
+            self.presentPendingWarnings()
+        }
+    }
+
+    private func showWarningAlert(_ warnings: [String]) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Sticky42"
-        alert.informativeText = warning
+        alert.informativeText = warnings.count == 1
+            ? warnings[0]
+            : warnings.map { "• \($0)" }.joined(separator: "\n\n")
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Open Overview")
         NSApp.activate(ignoringOtherApps: true)
@@ -125,7 +175,11 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
                 + "latest changes would be lost. Quit anyway?"
         alert.addButton(withTitle: "Quit Anyway")
         alert.addButton(withTitle: "Cancel")
-        alert.buttons[1].keyEquivalent = "\u{1b}"
+        // Cancel is the safe default: Return cancels, and Escape
+        // cancels too. Quitting despite unsaved changes must be a
+        // deliberate click, never an accidental Return.
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn
             ? .terminateNow
@@ -347,16 +401,38 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func setAllVisible(_ isVisible: Bool) {
-        store.setAllVisible(isVisible)
         if isVisible {
+            store.setAllVisible(true)
             for sticky in store.stickies {
                 showStickyWindow(for: sticky.id, focus: false)
             }
         } else {
-            for window in stickyWindows.values {
-                window.orderOut(nil)
+            // A sticky with an open delete-confirmation sheet stays
+            // visible with its sheet: hiding the window would hide
+            // the question with it. It also stays marked visible in
+            // the store, so the saved state matches the screen.
+            let sheetStickyIDs = Set(
+                stickyWindows.compactMap { id, window in
+                    window.attachedSheet == nil ? nil : id
+                }
+            )
+            for id in Self.stickyIDsToHide(
+                stickies: store.stickies,
+                sheetStickyIDs: sheetStickyIDs
+            ) {
+                store.updateVisible(id: id, isVisible: false)
+                stickyWindows[id]?.orderOut(nil)
             }
         }
+    }
+
+    /// Stickies Hide All may hide: all except those with an open
+    /// delete-confirmation sheet.
+    static func stickyIDsToHide(
+        stickies: [Sticky],
+        sheetStickyIDs: Set<UUID>
+    ) -> [UUID] {
+        stickies.map(\.id).filter { !sheetStickyIDs.contains($0) }
     }
 
     func requestDelete(id: UUID) {
@@ -587,16 +663,24 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     /// Left click creates a sticky, like the Windows version;
-    /// right click and Control-click open the menu.
+    /// right click and Control-click open the menu. A double-click
+    /// creates only one sticky: the second click of the pair is
+    /// ignored instead of leaving a second empty note behind.
     @objc private func statusItemClicked() {
         let event = NSApp.currentEvent
         let isRightClick = event?.type == .rightMouseUp
             || event?.modifierFlags.contains(.control) == true
         if isRightClick {
             showStatusMenu()
-        } else {
+        } else if Self.shouldCreateSticky(
+            clickCount: event?.clickCount ?? 1
+        ) {
             createSticky()
         }
+    }
+
+    static func shouldCreateSticky(clickCount: Int) -> Bool {
+        clickCount < 2
     }
 
     private func showStatusMenu() {
@@ -657,7 +741,11 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         var keyEquivalent = ""
         var modifierMask: NSEvent.ModifierFlags = []
         if let shortcut = shortcut {
-            let name = Shortcut.keyName(for: shortcut.keyCode)
+            // The character in the current layout, so the menu
+            // label matches the physical key on QWERTZ too.
+            let name = KeyboardLayout.character(
+                forKeyCode: shortcut.keyCode
+            ) ?? Shortcut.keyName(for: shortcut.keyCode)
             if name.count == 1 {
                 keyEquivalent = name.lowercased()
             }
@@ -702,11 +790,38 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func registerHotKeys() {
+        // Stored shortcuts are validated before registering: a
+        // reserved menu combination (saved before the check existed
+        // or under another keyboard layout) is never registered,
+        // and the user is told to pick a different one.
+        let reserved = reservedStoredShortcuts()
+        let settings = store.settings
         let failed = hotKeyManager.register(
-            newSticky: store.settings.newStickyShortcut,
-            fromClipboard: store.settings.fromClipboardShortcut
+            newSticky: reserved.contains(settings.newStickyShortcut)
+                ? nil
+                : settings.newStickyShortcut,
+            fromClipboard: reserved.contains(settings.fromClipboardShortcut)
+                ? nil
+                : settings.fromClipboardShortcut
         )
         updateHotKeyState(failed: failed)
+    }
+
+    private func reservedStoredShortcuts() -> [Shortcut] {
+        ShortcutValidation.reservedMenuShortcuts(
+            in: store.settings,
+            characterForKeyCode: {
+                KeyboardLayout.character(forKeyCode: $0)
+            }
+        )
+    }
+
+    private func shortcutDisplayName(_ shortcut: Shortcut) -> String {
+        shortcut.displayString(
+            character: KeyboardLayout.character(
+                forKeyCode: shortcut.keyCode
+            )
+        )
     }
 
     /// Pauses the global shortcuts while a new combination is being
@@ -723,28 +838,47 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func updateHotKeyState(failed: [HotKeyManager.Action]) {
-        if failed.isEmpty {
-            store.hotKeyWarning = nil
-            store.hotKeyStatus =
-                "Shortcuts active: "
-                + "\(store.settings.newStickyShortcut.displayString) "
-                + "for a new sticky, "
-                + "\(store.settings.fromClipboardShortcut.displayString) "
-                + "for a sticky from the clipboard."
-        } else {
-            store.hotKeyStatus = nil
+        let settings = store.settings
+        let reserved = reservedStoredShortcuts()
+        var warnings: [String] = []
+        if !reserved.isEmpty {
+            let names = reserved.map { shortcutDisplayName($0) }
+            warnings.append(
+                "The shortcut \(names.joined(separator: ", ")) is a "
+                + "menu shortcut (Copy, Paste, Undo, Quit, Close …), "
+                + "so it was not registered as a global shortcut. "
+                + "Please pick a different shortcut below."
+            )
+        }
+        if !failed.isEmpty {
             let names = failed.map { action -> String in
                 switch action {
                 case .newSticky:
-                    return store.settings.newStickyShortcut.displayString
+                    return shortcutDisplayName(settings.newStickyShortcut)
                 case .fromClipboard:
-                    return store.settings.fromClipboardShortcut.displayString
+                    return shortcutDisplayName(
+                        settings.fromClipboardShortcut
+                    )
                 }
             }
-            store.hotKeyWarning =
+            warnings.append(
                 "The shortcut \(names.joined(separator: ", ")) could not be "
                 + "registered, probably because another app already uses it. "
                 + "You can pick a different one below."
+            )
+        }
+        store.hotKeyWarning = warnings.isEmpty
+            ? nil
+            : warnings.joined(separator: "\n\n")
+        if failed.isEmpty && reserved.isEmpty {
+            store.hotKeyStatus =
+                "Shortcuts active: "
+                + "\(shortcutDisplayName(settings.newStickyShortcut)) "
+                + "for a new sticky, "
+                + "\(shortcutDisplayName(settings.fromClipboardShortcut)) "
+                + "for a sticky from the clipboard."
+        } else {
+            store.hotKeyStatus = nil
         }
     }
 
@@ -760,8 +894,14 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
            SMAppService.mainApp.status != .enabled {
             do {
                 try SMAppService.mainApp.register()
+                store.autostartWarning = nil
             } catch {
                 DiagnosticLog.error("Launch-at-login register failed: \(error)")
+                store.autostartWarning =
+                    "Sticky42 could not switch on launch at login. "
+                    + "You can try again with the switch below, or "
+                    + "allow it in System Settings → General → "
+                    + "Login Items."
             }
         }
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
@@ -781,8 +921,16 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            store.autostartWarning = nil
         } catch {
             DiagnosticLog.error("Launch-at-login change failed: \(error)")
+            store.autostartWarning = enabled
+                ? "Sticky42 could not switch on launch at login. "
+                    + "You can allow it in System Settings → "
+                    + "General → Login Items."
+                : "Sticky42 could not switch off launch at login. "
+                    + "You can switch it off in System Settings → "
+                    + "General → Login Items."
         }
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
         var settings = store.settings

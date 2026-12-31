@@ -532,3 +532,168 @@ final class Build4OverviewTests: XCTestCase {
         XCTAssertTrue(found === scrollView.documentView)
     }
 }
+
+final class Build8ReviewTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// After a quarantined corrupt file the recovered state is
+    /// persisted immediately: quitting without any change must not
+    /// leave the next launch looking like a first launch.
+    func testQuarantinePersistsStateImmediately() throws {
+        let storage = Storage(directory: directory)
+        try Data("this is not json".utf8).write(to: storage.fileURL)
+
+        let store = StickyStore(storage: storage)
+        XCTAssertTrue(store.hasLaunchedBefore)
+        XCTAssertNotNil(store.storageWarning)
+        // Quit without changing anything.
+        XCTAssertTrue(store.saveNow())
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: storage.fileURL.path)
+        )
+
+        let relaunched = StickyStore(
+            storage: Storage(directory: directory)
+        )
+        XCTAssertTrue(relaunched.hasLaunchedBefore)
+        XCTAssertTrue(relaunched.stickies.isEmpty)
+        XCTAssertNil(relaunched.storageWarning)
+        XCTAssertFalse(relaunched.isSavingBlocked)
+    }
+
+    /// The menu-shortcut block follows the character in the current
+    /// layout: on German QWERTZ, Command-Z is physical key code 16
+    /// and Command-Y is key code 6.
+    func testMenuShortcutBlockIsLayoutAware() {
+        let command = Shortcut.commandModifier
+        let germanZ = Shortcut(keyCode: 16, modifiers: command)
+        XCTAssertEqual(
+            ShortcutValidation.validate(
+                candidate: germanZ,
+                other: .defaultNewSticky,
+                character: "z"
+            ),
+            .conflictsWithMenu
+        )
+        let germanY = Shortcut(keyCode: 6, modifiers: command)
+        XCTAssertEqual(
+            ShortcutValidation.validate(
+                candidate: germanY,
+                other: .defaultNewSticky,
+                character: "y"
+            ),
+            .ok
+        )
+        // Redo on QWERTZ: Command-Shift-Z, key code 16.
+        let germanRedo = Shortcut(
+            keyCode: 16,
+            modifiers: command | Shortcut.shiftModifier
+        )
+        XCTAssertEqual(
+            ShortcutValidation.validate(
+                candidate: germanRedo,
+                other: .defaultNewSticky,
+                character: "Z"
+            ),
+            .conflictsWithMenu
+        )
+        let germanShiftY = Shortcut(
+            keyCode: 6,
+            modifiers: command | Shortcut.shiftModifier
+        )
+        XCTAssertEqual(
+            ShortcutValidation.validate(
+                candidate: germanShiftY,
+                other: .defaultNewSticky,
+                character: "Y"
+            ),
+            .ok
+        )
+        // The label follows the layout character too.
+        XCTAssertEqual(germanZ.displayString(character: "z"), "⌘Z")
+    }
+
+    /// A stored reserved combination is found before registering,
+    /// using the layout character for each key code.
+    func testStoredReservedShortcutIsDetected() {
+        var settings = AppSettings.default
+        settings.newStickyShortcut = Shortcut(
+            keyCode: 16,
+            modifiers: Shortcut.commandModifier
+        )
+        let characters: [UInt32: String] = [16: "z", 9: "v"]
+        let reserved = ShortcutValidation.reservedMenuShortcuts(
+            in: settings,
+            characterForKeyCode: { characters[$0] }
+        )
+        XCTAssertEqual(reserved, [settings.newStickyShortcut])
+    }
+
+    /// Simultaneous warnings batch into one alert; presented or
+    /// already queued warnings are not repeated or lost.
+    func testFreshWarningsBatching() {
+        XCTAssertEqual(
+            AppController.freshWarnings(
+                current: ["Storage", "Shortcut"],
+                presented: [],
+                pending: []
+            ),
+            ["Storage", "Shortcut"]
+        )
+        XCTAssertEqual(
+            AppController.freshWarnings(
+                current: ["Storage", "Shortcut"],
+                presented: ["Storage"],
+                pending: []
+            ),
+            ["Shortcut"]
+        )
+        XCTAssertEqual(
+            AppController.freshWarnings(
+                current: ["Storage", "Shortcut", "Storage"],
+                presented: [],
+                pending: ["Shortcut"]
+            ),
+            ["Storage"]
+        )
+        XCTAssertEqual(
+            AppController.freshWarnings(
+                current: [],
+                presented: ["Storage"],
+                pending: []
+            ),
+            []
+        )
+    }
+
+    /// A double-click on the menu-bar icon creates one sticky.
+    func testDoubleClickCreatesOneSticky() {
+        XCTAssertTrue(AppController.shouldCreateSticky(clickCount: 1))
+        XCTAssertFalse(AppController.shouldCreateSticky(clickCount: 2))
+        XCTAssertFalse(AppController.shouldCreateSticky(clickCount: 3))
+    }
+
+    /// Hide All skips a sticky with an open delete confirmation.
+    func testHideAllSkipsSheetSticky() {
+        let plain = Sticky(text: "Plain")
+        let deleting = Sticky(text: "Deleting")
+        let ids = AppController.stickyIDsToHide(
+            stickies: [plain, deleting],
+            sheetStickyIDs: [deleting.id]
+        )
+        XCTAssertEqual(ids, [plain.id])
+    }
+}
