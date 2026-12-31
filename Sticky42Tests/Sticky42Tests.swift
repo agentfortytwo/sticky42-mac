@@ -485,3 +485,50 @@ final class Build3ReviewTests: XCTestCase {
         XCTAssertNil(attribute)
     }
 }
+
+final class Build4OverviewTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Opening a hidden sticky from the overview makes it visible.
+    /// Runs against a temporary store, never the real notes.
+    func testOpenStickyMakesHiddenStickyVisible() {
+        let store = StickyStore(storage: Storage(directory: directory))
+        let controller = AppController(store: store)
+        let sticky = store.addSticky(text: "Hidden note")
+        store.updateVisible(id: sticky.id, isVisible: false)
+        XCTAssertEqual(store.sticky(withID: sticky.id)?.isVisible, false)
+
+        controller.openSticky(id: sticky.id)
+
+        XCTAssertEqual(store.sticky(withID: sticky.id)?.isVisible, true)
+        controller.hideSticky(id: sticky.id)
+    }
+
+    /// The editor lookup used to focus an already-existing sticky
+    /// window finds the text view below the hosting hierarchy.
+    func testFindTextViewInHierarchy() {
+        let container = NSView(
+            frame: NSRect(x: 0, y: 0, width: 280, height: 240)
+        )
+        let scrollView = StickyTextView.makeScrollableTextView()
+        container.addSubview(scrollView)
+
+        let found = AppController.findTextView(in: container)
+
+        XCTAssertNotNil(found)
+        XCTAssertTrue(found === scrollView.documentView)
+    }
+}

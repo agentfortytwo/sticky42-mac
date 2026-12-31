@@ -8,6 +8,7 @@ struct OverviewView: View {
     @ObservedObject var controller: AppController
 
     @State private var searchText = ""
+    @State private var hoveredStickyID: UUID?
     @State private var recordingTarget: ShortcutTarget?
     @State private var shortcutMessage: String?
 
@@ -28,6 +29,8 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                headerSection
+
                 if let warning = store.storageWarning {
                     warningBanner(warning) {
                         store.dismissStorageWarning()
@@ -107,6 +110,28 @@ struct OverviewView: View {
         controller.resumeHotKeys()
     }
 
+    // MARK: - Header
+
+    /// App icon and name, so the overview is recognisable as
+    /// belonging to Sticky42 at a glance.
+    private var headerSection: some View {
+        HStack(spacing: 12) {
+            appIcon
+            Text("Sticky42")
+                .font(.title)
+                .fontWeight(.semibold)
+            Spacer()
+        }
+    }
+
+    /// The app logo, shown in the header and in About.
+    private var appIcon: some View {
+        Image(nsImage: NSApp.applicationIconImage)
+            .resizable()
+            .frame(width: 44, height: 44)
+            .cornerRadius(10)
+    }
+
     // MARK: - Stickies
 
     private var stickiesSection: some View {
@@ -138,26 +163,43 @@ struct OverviewView: View {
         }
     }
 
+    /// One sticky in the overview. Clicking the row opens the
+    /// sticky (hidden ones become visible, visible ones come to
+    /// the front, cursor in the text); the eye and trash buttons
+    /// keep their own actions and do not trigger the row. The
+    /// overview stays open either way.
     private func stickyRow(_ sticky: Sticky) -> some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(Color(
-                    red: sticky.color.bodyRGB.red,
-                    green: sticky.color.bodyRGB.green,
-                    blue: sticky.color.bodyRGB.blue
-                ))
-                .overlay(Circle().stroke(Color.secondary.opacity(0.4)))
-                .frame(width: 14, height: 14)
+            Button {
+                controller.openSticky(id: sticky.id)
+            } label: {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(Color(
+                            red: sticky.color.bodyRGB.red,
+                            green: sticky.color.bodyRGB.green,
+                            blue: sticky.color.bodyRGB.blue
+                        ))
+                        .overlay(
+                            Circle().stroke(Color.secondary.opacity(0.4))
+                        )
+                        .frame(width: 14, height: 14)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(sticky.title)
-                    .lineLimit(1)
-                Text(sticky.isVisible ? "Visible" : "Hidden")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sticky.title)
+                            .lineLimit(1)
+                        Text(sticky.isVisible ? "Visible" : "Hidden")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-
-            Spacer()
+            .buttonStyle(.plain)
+            .help("Open sticky")
 
             Button {
                 controller.toggleVisible(id: sticky.id)
@@ -174,7 +216,28 @@ struct OverviewView: View {
             .help("Delete sticky")
         }
         .buttonStyle(.plain)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.primary.opacity(
+                    hoveredStickyID == sticky.id ? 0.06 : 0
+                ))
+        )
+        .onHover { hovering in
+            hoveredStickyID = hovering ? sticky.id : nil
+            if hovering {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+        .onDisappear {
+            if hoveredStickyID == sticky.id {
+                hoveredStickyID = nil
+                NSCursor.arrow.set()
+            }
+        }
     }
 
     // MARK: - Settings
@@ -297,12 +360,16 @@ struct OverviewView: View {
 
     private var aboutSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("About Sticky42")
-                .font(.title2)
-                .fontWeight(.semibold)
-
-            Text(BuildInfo.displayString)
-                .foregroundColor(.secondary)
+            HStack(spacing: 12) {
+                appIcon
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("About Sticky42")
+                        .font(.title2)
+                        .fontWeight(.semibold)
+                    Text(BuildInfo.displayString)
+                        .foregroundColor(.secondary)
+                }
+            }
 
             Text("Simple sticky notes that stay on your Mac. "
                 + "No account, no cloud, no tracking.")

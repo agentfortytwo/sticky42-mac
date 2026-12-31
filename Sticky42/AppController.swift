@@ -6,7 +6,14 @@ import SwiftUI
 /// Owns the store, the sticky windows, the overview window, the
 /// menu bar item and the global shortcuts.
 final class AppController: NSObject, ObservableObject, NSWindowDelegate {
-    let store = StickyStore()
+    let store: StickyStore
+
+    /// The store is injectable so unit tests can run against a
+    /// temporary directory instead of the real notes.
+    init(store: StickyStore = StickyStore()) {
+        self.store = store
+        super.init()
+    }
 
     @Published private(set) var launchAtLoginEnabled = false
 
@@ -175,6 +182,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         if focus {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
+            focusTextView(in: window)
         } else {
             window.orderFrontRegardless()
         }
@@ -278,6 +286,50 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     func hideSticky(id: UUID) {
         store.updateVisible(id: id, isVisible: false)
         stickyWindows[id]?.orderOut(nil)
+    }
+
+    /// Opens a sticky from the overview: a hidden sticky becomes
+    /// visible, a visible one comes to the front, and either way
+    /// the window becomes key with the cursor in the text. The
+    /// overview window stays open, so several stickies can be
+    /// opened in a row.
+    func openSticky(id: UUID) {
+        guard let sticky = store.sticky(withID: id) else { return }
+        if !sticky.isVisible {
+            store.updateVisible(id: id, isVisible: true)
+        }
+        showStickyWindow(for: id, focus: true)
+    }
+
+    /// Puts keyboard focus into the sticky's text view, also for a
+    /// window that already existed (focusOnAppear only covers
+    /// newly created windows). Deferred one run-loop turn so a
+    /// just-created SwiftUI hosting view has built its hierarchy.
+    private func focusTextView(in window: NSWindow) {
+        DispatchQueue.main.async { [weak window] in
+            guard let window = window,
+                  let contentView = window.contentView,
+                  let textView = Self.findTextView(in: contentView)
+            else { return }
+            window.makeFirstResponder(textView)
+            let length = (textView.string as NSString).length
+            textView.setSelectedRange(
+                NSRange(location: length, length: 0)
+            )
+        }
+    }
+
+    /// Finds the editor text view anywhere below a view.
+    static func findTextView(in view: NSView) -> NSTextView? {
+        if let textView = view as? NSTextView {
+            return textView
+        }
+        for subview in view.subviews {
+            if let textView = findTextView(in: subview) {
+                return textView
+            }
+        }
+        return nil
     }
 
     func toggleVisible(id: UUID) {
