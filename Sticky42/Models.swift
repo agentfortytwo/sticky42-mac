@@ -126,14 +126,6 @@ struct Shortcut: Codable, Equatable {
         modifiers & (Self.controlModifier | Self.optionModifier | Self.commandModifier) != 0
     }
 
-    /// Human-readable form such as "⌃⌥N". The key name falls back
-    /// to the ANSI layout; pass the character the key produces in
-    /// the current keyboard layout when it is known, so a German
-    /// Command-Z does not display as Command-Y.
-    var displayString: String {
-        displayString(character: nil)
-    }
-
     /// Display form with the character from a layout lookup, so
     /// labels follow the current keyboard layout instead of the
     /// ANSI table (German Y/Z are not swapped).
@@ -143,6 +135,9 @@ struct Shortcut: Codable, Equatable {
         displayString(character: characterForKeyCode(keyCode))
     }
 
+    /// Human-readable form such as "⌃⌥N" for the character the key
+    /// produces in the current keyboard layout; without a known
+    /// character the ANSI key name is the fallback.
     func displayString(character: String?) -> String {
         var result = ""
         if modifiers & Self.controlModifier != 0 { result += "⌃" }

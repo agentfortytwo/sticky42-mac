@@ -19,11 +19,8 @@ final class HotKeyManager {
 
     private var hotKeyRefs: [Action: EventHotKeyRef] = [:]
     private var eventHandler: EventHandlerRef?
-    /// The last requested pair, so a pause (while a new shortcut is
-    /// being recorded) can be resumed without the caller restating
-    /// it. Either side can be nil when that shortcut must not be
-    /// registered at all (a reserved menu combination).
-    private var current: (newSticky: Shortcut?, fromClipboard: Shortcut?)?
+    /// True while registration is paused for shortcut recording;
+    /// the caller re-registers (with revalidation) to resume.
     private(set) var isPaused = false
 
     /// Registers both shortcuts, replacing any previous registration.
@@ -35,7 +32,6 @@ final class HotKeyManager {
     func register(newSticky: Shortcut?, fromClipboard: Shortcut?) -> [Action] {
         installEventHandlerIfNeeded()
         unregisterAll()
-        current = (newSticky, fromClipboard)
         isPaused = false
         var failed: [Action] = []
         if let newSticky = newSticky,
@@ -56,17 +52,6 @@ final class HotKeyManager {
         guard !isPaused else { return }
         isPaused = true
         unregisterAll()
-    }
-
-    /// Re-registers the pair from before the pause. Returns the
-    /// actions that could not be registered, like `register`.
-    @discardableResult
-    func resume() -> [Action] {
-        guard isPaused, let current = current else { return [] }
-        return register(
-            newSticky: current.newSticky,
-            fromClipboard: current.fromClipboard
-        )
     }
 
     func unregisterAll() {

@@ -144,8 +144,19 @@ final class ShortcutTests: XCTestCase {
     }
 
     func testDisplayString() {
-        XCTAssertEqual(Shortcut.defaultNewSticky.displayString, "⌃⌥N")
-        XCTAssertEqual(Shortcut.defaultFromClipboard.displayString, "⌃⌥V")
+        XCTAssertEqual(
+            Shortcut.defaultNewSticky.displayString(character: "n"),
+            "⌃⌥N"
+        )
+        XCTAssertEqual(
+            Shortcut.defaultFromClipboard.displayString(character: "v"),
+            "⌃⌥V"
+        )
+        // Without a layout character the ANSI key name is used.
+        XCTAssertEqual(
+            Shortcut.defaultNewSticky.displayString(character: nil),
+            "⌃⌥N"
+        )
     }
 }
 
@@ -893,5 +904,253 @@ final class Build10ServiceTests: XCTestCase {
         XCTAssertEqual(context?.count, 0)
         let menuItem = service["NSMenuItem"] as? [String: String]
         XCTAssertEqual(menuItem?["default"], "Create Sticky42 Note")
+    }
+}
+
+
+final class Build11CleanupTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// A dismissed warning does not alert again when it flaps:
+    /// per-app keyboard-layout switching clears the shortcut
+    /// warning and restores it, and the second appearance must
+    /// stay quiet. A different warning still alerts.
+    func testDismissedWarningDoesNotRealertOnLayoutFlap() {
+        var tracker = WarningAlertTracker()
+        let warning = "The shortcut ⌘Z is a menu shortcut …"
+
+        let first = tracker.freshWarnings(
+            current: [warning],
+            pending: []
+        )
+        XCTAssertEqual(first, [warning])
+        tracker.markPresented(first)
+
+        // Layout switches away: the warning clears.
+        XCTAssertEqual(
+            tracker.freshWarnings(current: [], pending: []),
+            []
+        )
+        // Layout switches back: the same warning returns and must
+        // not alert again this session.
+        XCTAssertEqual(
+            tracker.freshWarnings(current: [warning], pending: []),
+            []
+        )
+        // A genuinely different warning still alerts.
+        XCTAssertEqual(
+            tracker.freshWarnings(
+                current: [warning, "Storage warning"],
+                pending: []
+            ),
+            ["Storage warning"]
+        )
+    }
+
+    /// A saved frame on a connected screen is restored as-is,
+    /// clamped to the minimum window size.
+    func testRestoredFrameKeepsSavedFrameOnScreen() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = AppController.restoredFrame(
+            savedFrame: StickyFrame(
+                x: 100, y: 200, width: 320, height: 260
+            ),
+            visibleFrames: [screen],
+            mainVisibleFrame: screen,
+            cascadeIndex: 0
+        )
+        XCTAssertEqual(
+            frame,
+            NSRect(x: 100, y: 200, width: 320, height: 260)
+        )
+
+        let clamped = AppController.restoredFrame(
+            savedFrame: StickyFrame(
+                x: 100, y: 200, width: 120, height: 90
+            ),
+            visibleFrames: [screen],
+            mainVisibleFrame: screen,
+            cascadeIndex: 0
+        )
+        XCTAssertEqual(clamped.width, 200)
+        XCTAssertEqual(clamped.height, 140)
+    }
+
+    /// A saved frame on a disconnected display (or no saved
+    /// frame) opens at default size cascading from the center of
+    /// the main screen instead of off-screen.
+    func testRestoredFrameCascadesWhenSavedFrameOffScreen() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let offScreen = AppController.restoredFrame(
+            savedFrame: StickyFrame(
+                x: 5000, y: 5000, width: 320, height: 260
+            ),
+            visibleFrames: [screen],
+            mainVisibleFrame: screen,
+            cascadeIndex: 0
+        )
+        XCTAssertEqual(
+            offScreen,
+            NSRect(
+                x: 720 - StickyFrame.defaultSize.width / 2,
+                y: 450 - StickyFrame.defaultSize.height / 2,
+                width: StickyFrame.defaultSize.width,
+                height: StickyFrame.defaultSize.height
+            )
+        )
+
+        let cascaded = AppController.restoredFrame(
+            savedFrame: nil,
+            visibleFrames: [screen],
+            mainVisibleFrame: screen,
+            cascadeIndex: 9
+        )
+        // The cascade wraps every eight stickies.
+        XCTAssertEqual(cascaded.origin.x, offScreen.origin.x + 28)
+        XCTAssertEqual(cascaded.origin.y, offScreen.origin.y - 28)
+    }
+
+    /// Moving/resizing a sticky persists its frame: after saving,
+    /// a fresh store on the same directory loads the same frame.
+    func testWindowFramePersistsAcrossStoreReload() {
+        let store = StickyStore(storage: Storage(directory: directory))
+        let sticky = store.addSticky(text: "Framed")
+        let frame = StickyFrame(x: 123, y: 456, width: 340, height: 280)
+        store.updateFrame(id: sticky.id, frame: frame)
+        XCTAssertTrue(store.saveNow())
+
+        let reloaded = StickyStore(
+            storage: Storage(directory: directory)
+        )
+        XCTAssertEqual(
+            reloaded.sticky(withID: sticky.id)?.frame,
+            frame
+        )
+    }
+
+    /// Launch-at-login registers only on the first launch; later
+    /// launches respect the system status instead of undoing a
+    /// switch-off in System Settings.
+    func testLaunchAtLoginRegistrationDecision() {
+        XCTAssertTrue(
+            AppController.shouldRegisterLaunchAtLogin(
+                isFirstLaunch: true,
+                settingEnabled: true,
+                systemEnabled: false
+            )
+        )
+        // Not the first launch: never register again, even when
+        // the setting is on and the system has it off.
+        XCTAssertFalse(
+            AppController.shouldRegisterLaunchAtLogin(
+                isFirstLaunch: false,
+                settingEnabled: true,
+                systemEnabled: false
+            )
+        )
+        // Setting off: nothing to register.
+        XCTAssertFalse(
+            AppController.shouldRegisterLaunchAtLogin(
+                isFirstLaunch: true,
+                settingEnabled: false,
+                systemEnabled: false
+            )
+        )
+        // Already enabled in the system: nothing to do.
+        XCTAssertFalse(
+            AppController.shouldRegisterLaunchAtLogin(
+                isFirstLaunch: true,
+                settingEnabled: true,
+                systemEnabled: true
+            )
+        )
+    }
+
+    /// A reserved stored shortcut is dropped from the
+    /// registration plan; the other shortcut still registers.
+    func testReservedShortcutIsNotRegistered() {
+        var settings = AppSettings.default
+        settings.newStickyShortcut = Shortcut(
+            keyCode: 16,
+            modifiers: Shortcut.commandModifier
+        )
+        let plan = AppController.hotKeyRegistrationPlan(
+            settings: settings,
+            reserved: [settings.newStickyShortcut]
+        )
+        XCTAssertNil(plan.newSticky)
+        XCTAssertEqual(
+            plan.fromClipboard,
+            settings.fromClipboardShortcut
+        )
+
+        let cleanPlan = AppController.hotKeyRegistrationPlan(
+            settings: settings,
+            reserved: []
+        )
+        XCTAssertEqual(cleanPlan.newSticky, settings.newStickyShortcut)
+        XCTAssertEqual(
+            cleanPlan.fromClipboard,
+            settings.fromClipboardShortcut
+        )
+    }
+
+    /// Registration outcomes become visible state: failure and
+    /// reserved combinations warn and clear the status, success
+    /// reports the active shortcuts.
+    func testHotKeyStateWarningAndStatus() {
+        let settings = AppSettings.default
+        let name: (Shortcut) -> String = {
+            $0.displayString(character: nil)
+        }
+
+        let failed = AppController.hotKeyState(
+            settings: settings,
+            reserved: [],
+            failed: [.newSticky],
+            displayName: name
+        )
+        XCTAssertNotNil(failed.warning)
+        XCTAssertTrue(
+            failed.warning?.contains("could not be registered") ?? false
+        )
+        XCTAssertNil(failed.status)
+
+        let reserved = AppController.hotKeyState(
+            settings: settings,
+            reserved: [settings.fromClipboardShortcut],
+            failed: [],
+            displayName: name
+        )
+        XCTAssertTrue(
+            reserved.warning?.contains("menu shortcut") ?? false
+        )
+        XCTAssertNil(reserved.status)
+
+        let active = AppController.hotKeyState(
+            settings: settings,
+            reserved: [],
+            failed: [],
+            displayName: name
+        )
+        XCTAssertNil(active.warning)
+        XCTAssertEqual(
+            active.status,
+            "Shortcuts active: ⌃⌥N for a new sticky, "
+                + "⌃⌥V for a sticky from the clipboard."
+        )
     }
 }
