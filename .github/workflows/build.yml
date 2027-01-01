@@ -59,23 +59,38 @@ jobs:
           codesign --force --deep --sign - "$RUNNER_TEMP/Sticky42-signcheck.app"
           codesign --verify --strict --deep "$RUNNER_TEMP/Sticky42-signcheck.app"
 
-      # The Mac App Store requires the App Sandbox. The Release
-      # build above is unsigned, so sign the copy with the app's
-      # entitlements file and verify the sandbox entitlement is
-      # actually embedded in the signature.
+      # The Mac App Store requires the App Sandbox. Verify the
+      # whole chain, not just the signature: the entitlements
+      # file must enable the sandbox, the app target must
+      # reference that file, and the entitlement must survive
+      # into an ad-hoc signature. Note the ":-" form: plain
+      # "--entitlements -" emits a binary plist that grep
+      # cannot read, ":-" forces XML output.
       - name: Check App Sandbox entitlement
         run: |
+          python3 - <<'PY'
+          import plistlib, sys
+          with open("Sticky42/Sticky42.entitlements", "rb") as f:
+              entitlements = plistlib.load(f)
+          if entitlements.get("com.apple.security.app-sandbox") is not True:
+              sys.exit("Sticky42.entitlements does not enable "
+                       "com.apple.security.app-sandbox")
+          print("Entitlements file enables App Sandbox")
+          PY
+          grep -q "CODE_SIGN_ENTITLEMENTS = Sticky42/Sticky42.entitlements;" \
+            Sticky42.xcodeproj/project.pbxproj
+          echo "App target references the entitlements file"
           ditto build/Build/Products/Release/Sticky42.app \
             "$RUNNER_TEMP/Sticky42-sandboxcheck.app"
           codesign --force --deep --sign - \
             --entitlements Sticky42/Sticky42.entitlements \
             "$RUNNER_TEMP/Sticky42-sandboxcheck.app"
-          codesign -d --entitlements - \
+          codesign -d --entitlements :- \
             "$RUNNER_TEMP/Sticky42-sandboxcheck.app" \
             > "$RUNNER_TEMP/entitlements.plist"
           grep -A1 "com.apple.security.app-sandbox" \
             "$RUNNER_TEMP/entitlements.plist" | grep -q "<true/>"
-          echo "App Sandbox entitlement present"
+          echo "App Sandbox entitlement present in signature"
 
       - name: Package app as ZIP
         run: >
