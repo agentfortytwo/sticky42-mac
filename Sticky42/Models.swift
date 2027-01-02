@@ -124,10 +124,33 @@ struct Sticky: Codable, Identifiable, Equatable {
         self.expiresAt = expiresAt
     }
 
-    /// True when a self-delete timer is set and has run out.
+    /// Edit grace for the self-delete timer: a sticky edited
+    /// shortly before (or even just after) its expiry is not
+    /// deleted under the user's cursor, but two minutes after
+    /// the last edit.
+    static let editGraceInterval: TimeInterval = 2 * 60
+
+    /// When the timer effectively deletes this sticky: the set
+    /// expiry, postponed to two minutes after the last edit
+    /// when that edit was close to the expiry. Editing long
+    /// before the expiry changes nothing, because the grace
+    /// moment then lies before the expiry itself. Nil without
+    /// a timer.
+    var effectiveExpiresAt: Date? {
+        guard let expiresAt = expiresAt else { return nil }
+        return max(
+            expiresAt,
+            modifiedAt.addingTimeInterval(Self.editGraceInterval)
+        )
+    }
+
+    /// True when a self-delete timer is set and has run out,
+    /// including the edit grace above.
     func isExpired(at now: Date) -> Bool {
-        guard let expiresAt = expiresAt else { return false }
-        return expiresAt <= now
+        guard let effectiveExpiresAt = effectiveExpiresAt else {
+            return false
+        }
+        return effectiveExpiresAt <= now
     }
 
     /// Compact remaining time for the header and the overview,
@@ -135,9 +158,13 @@ struct Sticky: Codable, Identifiable, Equatable {
     /// Rounded up, so a fresh 10-minute timer reads "10 min"
     /// and the last minute still reads "1 min".
     func remainingTimeText(at now: Date) -> String? {
-        guard let expiresAt = expiresAt else { return nil }
+        // Based on the effective expiry, so the label stays
+        // honest while the edit grace postpones deletion.
+        guard let effectiveExpiresAt = effectiveExpiresAt else {
+            return nil
+        }
         return Self.remainingTimeText(
-            seconds: expiresAt.timeIntervalSince(now)
+            seconds: effectiveExpiresAt.timeIntervalSince(now)
         )
     }
 

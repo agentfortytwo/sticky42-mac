@@ -41,7 +41,10 @@ struct StickyView: View {
     }
 
     private func header(for sticky: Sticky) -> some View {
-        HStack(spacing: 10) {
+        // 8 pt spacing keeps the header uncrowded at the
+        // 200 pt minimum width even with a remaining-time
+        // label next to the clock.
+        HStack(spacing: 8) {
             Button(action: onTogglePin) {
                 Image(systemName: sticky.isPinned ? "pin.fill" : "pin")
                     .opacity(sticky.isPinned ? 1.0 : 0.35)
@@ -104,9 +107,27 @@ struct StickyView: View {
     /// timer runs out the sticky is deleted permanently.
     private func timerMenu(for sticky: Sticky) -> some View {
         // Re-render every 30 seconds so the remaining time stays
-        // current without any store change.
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let remaining = sticky.remainingTimeText(at: context.date)
+        // current without any store change, but only while a
+        // timer runs; without one the clock is static.
+        if sticky.expiresAt != nil {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                timerMenuContent(
+                    for: sticky,
+                    remaining: sticky.remainingTimeText(
+                        at: context.date
+                    )
+                )
+            }
+        } else {
+            timerMenuContent(for: sticky, remaining: nil)
+        }
+    }
+
+    private func timerMenuContent(
+        for sticky: Sticky,
+        remaining: String?
+    ) -> some View {
+        Group {
             Menu {
                 Section("Delete this sticky in") {
                     ForEach(SelfDeleteTimerOption.allCases) { option in
@@ -122,7 +143,7 @@ struct StickyView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: "timer")
                         .opacity(sticky.expiresAt == nil ? 0.35 : 1.0)
                     if let remaining = remaining {

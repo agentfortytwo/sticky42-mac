@@ -139,14 +139,14 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         scheduleExpiryCheck()
     }
 
-    /// Deletes stickies whose timer has run out, closes their
-    /// windows and persists the deletion immediately. Permanent,
-    /// with no undo: the timer is a cleanup aid.
+    /// Deletes stickies whose timer has run out (after the
+    /// edit grace in the model), closes their windows and
+    /// persists the deletion immediately. Permanent, with no
+    /// undo: the timer is a cleanup aid.
     func checkExpiredStickies() {
         let removedIDs = store.deleteExpiredStickies()
         for id in removedIDs {
-            stickyWindows[id]?.orderOut(nil)
-            stickyWindows[id] = nil
+            closeStickyWindow(id: id)
         }
         if !removedIDs.isEmpty {
             store.saveNow()
@@ -621,35 +621,97 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         stickies.map(\.id).filter { !sheetStickyIDs.contains($0) }
     }
 
-    func requestDelete(id: UUID) {
-        guard store.sticky(withID: id) != nil else { return }
-        let alert = NSAlert()
+    /// Closes a sticky window for good (manual delete and
+    /// timer expiry share this path): an attached sheet is
+    /// ended first, so no dialog is left hanging on an
+    /// invisible window, and the window is closed rather than
+    /// only ordered out. The delegate is detached first,
+    /// because windowShouldClose would otherwise turn the
+    /// close back into a hide.
+    func closeStickyWindow(id: UUID) {
+        guard let window = stickyWindows[id] else { return }
+        stickyWindows[id] = nil
+        if let sheet = window.attachedSheet {
+            window.endSheet(sheet, returnCode: .cancel)
+        }
+        window.delegate = nil
+        window.close()
+    }
+
+    /// Cancel is the first button of the delete dialog, so
+    /// Enter cancels; deleting needs a deliberate click on
+    /// Delete, matching the Windows app and the quit dialog.
+    static func configureDeleteAlert(_ alert: NSAlert) {
         alert.alertStyle = .warning
         alert.messageText = "Delete this sticky permanently?"
         alert.informativeText = "This cannot be undone."
-        alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete")
+        _ = alert.window
         alert.buttons[0].keyEquivalent = "\r"
-        alert.buttons[1].keyEquivalent = "\u{1b}"
+        alert.buttons[0].keyEquivalentModifierMask = []
+        alert.buttons[1].keyEquivalent = ""
+        alert.window.defaultButtonCell =
+            alert.buttons[0].cell as? NSButtonCell
+    }
+
+    func requestDelete(id: UUID) {
+        guard store.sticky(withID: id) != nil else { return }
+        let alert = NSAlert()
+        Self.configureDeleteAlert(alert)
 
         let delete = { [weak self] in
             guard let self = self else { return }
-            self.stickyWindows[id]?.orderOut(nil)
-            self.stickyWindows[id] = nil
+            self.closeStickyWindow(id: id)
             // Deleting the sticky removes its timer with it.
             self.store.delete(id: id)
             self.scheduleExpiryCheck()
         }
 
+        // Return, keypad Enter and Escape cancel, whatever key
+        // equivalents AppKit assigns while laying out the alert.
+        var keyMonitor: Any?
+        let removeMonitor = {
+            if let keyMonitor = keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+            }
+            keyMonitor = nil
+        }
+
         if let window = stickyWindows[id], window.isVisible {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: .keyDown
+            ) { [weak window] event in
+                guard Self.quitAlertCancels(keyCode: event.keyCode),
+                      let window = window,
+                      let sheet = window.attachedSheet else {
+                    return event
+                }
+                window.endSheet(
+                    sheet,
+                    returnCode: .alertFirstButtonReturn
+                )
+                return nil
+            }
             alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn {
+                removeMonitor()
+                if response == .alertSecondButtonReturn {
                     delete()
                 }
             }
         } else {
             NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertFirstButtonReturn {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: .keyDown
+            ) { event in
+                guard Self.quitAlertCancels(keyCode: event.keyCode)
+                else { return event }
+                NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                return nil
+            }
+            let response = alert.runModal()
+            removeMonitor()
+            if response == .alertSecondButtonReturn {
                 delete()
             }
         }

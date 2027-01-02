@@ -25,7 +25,10 @@ Sticky42 is also available for Windows:
 - Seven muted colors, plain text with clickable links
   (Command-click opens a link).
 - Pin a sticky to keep it always on top, even over full-screen apps.
-- The X only hides a sticky; deletion is explicit and asks first.
+- The X only hides a sticky; manual deletion asks first, while
+  a self-delete timer deletes without asking when its time is up
+  (editing a sticky shortly before expiry postpones it until
+  two minutes after the last edit).
 - The clock in a sticky's header sets a self-delete timer
   (10 minutes to 1 week): when the time is up, the sticky is
   deleted permanently, even if Sticky42 was not running in

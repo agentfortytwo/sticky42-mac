@@ -128,8 +128,10 @@ final class StickyStore: ObservableObject {
 
     func updateText(id: UUID, text: String) {
         mutate(id: id) { sticky in
+            guard sticky.text != text else { return }
             sticky.text = text
-            sticky.modifiedAt = Date()
+            // Last-edit time drives the timer's edit grace.
+            sticky.modifiedAt = now()
         }
     }
 
@@ -155,6 +157,8 @@ final class StickyStore: ObservableObject {
     }
 
     func setAllVisible(_ isVisible: Bool) {
+        guard stickies.contains(where: { $0.isVisible != isVisible })
+        else { return }
         for index in stickies.indices {
             stickies[index].isVisible = isVisible
         }
@@ -180,7 +184,7 @@ final class StickyStore: ObservableObject {
     /// The earliest pending expiry, for scheduling the check
     /// that deletes stickies when their timer runs out.
     var nextExpiry: Date? {
-        stickies.compactMap(\.expiresAt).min()
+        stickies.compactMap(\.effectiveExpiresAt).min()
     }
 
     /// Deletes every sticky whose self-delete timer has run out
@@ -245,7 +249,11 @@ final class StickyStore: ObservableObject {
         guard let index = stickies.firstIndex(where: { $0.id == id }) else {
             return
         }
+        let before = stickies[index]
         change(&stickies[index])
+        // No change, no save: a refused or duplicate hide (and
+        // any other no-op update) must not dirty the store.
+        guard stickies[index] != before else { return }
         scheduleSave()
     }
 

@@ -174,6 +174,24 @@ struct OverviewView: View {
     /// the front, cursor in the text); the eye and trash buttons
     /// keep their own actions and do not trigger the row. The
     /// overview stays open either way.
+    private func stickyRowSubtitle(
+        _ sticky: Sticky,
+        remaining: String?
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(sticky.isVisible ? "Visible" : "Hidden")
+            if let remaining = remaining {
+                Label(remaining, systemImage: "timer")
+                    .help(
+                        "Self-delete timer: this sticky is "
+                            + "deleted in \(remaining)"
+                    )
+            }
+        }
+        .font(.caption)
+        .foregroundColor(.secondary)
+    }
+
     private func stickyRow(_ sticky: Sticky) -> some View {
         HStack(spacing: 10) {
             Button {
@@ -196,28 +214,23 @@ struct OverviewView: View {
                             .lineLimit(1)
                         // Re-render every 30 seconds so a running
                         // self-delete timer's remaining time stays
-                        // current while the overview is open.
-                        TimelineView(
-                            .periodic(from: .now, by: 30)
-                        ) { context in
-                            HStack(spacing: 8) {
-                                Text(sticky.isVisible
-                                    ? "Visible" : "Hidden")
-                                if let remaining = sticky
-                                    .remainingTimeText(at: context.date) {
-                                    Label(
-                                        remaining,
-                                        systemImage: "timer"
-                                    )
-                                    .help(
-                                        "Self-delete timer: this "
-                                            + "sticky is deleted in "
-                                            + "\(remaining)"
-                                    )
-                                }
+                        // current while the overview is open, but
+                        // only for rows with a timer; the rest
+                        // are static.
+                        if sticky.expiresAt != nil {
+                            TimelineView(
+                                .periodic(from: .now, by: 30)
+                            ) { context in
+                                stickyRowSubtitle(
+                                    sticky,
+                                    remaining: sticky
+                                        .remainingTimeText(
+                                            at: context.date
+                                        )
+                                )
                             }
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                        } else {
+                            stickyRowSubtitle(sticky, remaining: nil)
                         }
                     }
 

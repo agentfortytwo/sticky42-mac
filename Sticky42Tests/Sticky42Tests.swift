@@ -1397,4 +1397,139 @@ final class Build14SelfDeleteTimerTests: XCTestCase {
         XCTAssertNil(store.sticky(withID: sticky.id))
         XCTAssertFalse(window?.isVisible ?? true)
     }
+
+    /// Edit grace: editing shortly before expiry postpones
+    /// deletion until two minutes after the last edit; editing
+    /// long before expiry changes nothing.
+    func testEditGracePostponesExpiry() {
+        let editedEarly = Sticky(
+            text: "Early",
+            modifiedAt: start,
+            expiresAt: start.addingTimeInterval(10 * 60)
+        )
+        XCTAssertEqual(
+            editedEarly.effectiveExpiresAt,
+            start.addingTimeInterval(10 * 60)
+        )
+        XCTAssertTrue(
+            editedEarly.isExpired(
+                at: start.addingTimeInterval(10 * 60)
+            )
+        )
+
+        let editedLate = Sticky(
+            text: "Late",
+            modifiedAt: start.addingTimeInterval(9 * 60),
+            expiresAt: start.addingTimeInterval(10 * 60)
+        )
+        XCTAssertEqual(
+            editedLate.effectiveExpiresAt,
+            start.addingTimeInterval(11 * 60)
+        )
+        XCTAssertFalse(
+            editedLate.isExpired(
+                at: start.addingTimeInterval(10 * 60)
+            )
+        )
+        XCTAssertTrue(
+            editedLate.isExpired(
+                at: start.addingTimeInterval(11 * 60)
+            )
+        )
+        // The remaining label stays honest during the grace.
+        XCTAssertEqual(
+            editedLate.remainingTimeText(
+                at: start.addingTimeInterval(10 * 60)
+            ),
+            "1 min"
+        )
+        XCTAssertNil(Sticky(text: "No timer").effectiveExpiresAt)
+    }
+
+    /// Typing near expiry keeps the sticky alive through the
+    /// store's expiry check until the grace has passed.
+    func testTypingNearExpiryPostponesDeletion() {
+        var current = start
+        let store = makeStore(now: { current })
+        let sticky = store.addSticky(text: "Almost gone")
+        store.setSelfDeleteTimer(id: sticky.id, duration: 10 * 60)
+
+        current = start.addingTimeInterval(9 * 60)
+        store.updateText(id: sticky.id, text: "Almost gone!")
+        XCTAssertEqual(
+            store.nextExpiry,
+            start.addingTimeInterval(11 * 60)
+        )
+
+        current = start.addingTimeInterval(10 * 60)
+        XCTAssertEqual(store.deleteExpiredStickies(), [])
+        XCTAssertNotNil(store.sticky(withID: sticky.id))
+
+        current = start.addingTimeInterval(11 * 60)
+        XCTAssertEqual(store.deleteExpiredStickies(), [sticky.id])
+    }
+
+    /// A refused or duplicate hide does not dirty the store:
+    /// unchanged values are not saved again.
+    func testUnchangedUpdateDoesNotSave() {
+        let store = makeStore(now: { self.start })
+        let sticky = store.addSticky(text: "Steady")
+        XCTAssertTrue(store.saveNow())
+        XCTAssertFalse(store.hasUnsavedChanges)
+
+        store.updateVisible(id: sticky.id, isVisible: true)
+        XCTAssertFalse(store.hasUnsavedChanges)
+
+        store.updateVisible(id: sticky.id, isVisible: false)
+        XCTAssertTrue(store.hasUnsavedChanges)
+        XCTAssertTrue(store.saveNow())
+
+        store.updateVisible(id: sticky.id, isVisible: false)
+        store.setAllVisible(false)
+        XCTAssertFalse(store.hasUnsavedChanges)
+    }
+
+    /// Cancel is the delete dialog's first, Return-triggered
+    /// button; Delete has no key equivalent and needs a click.
+    func testDeleteAlertCancelIsSafeDefault() {
+        let alert = NSAlert()
+        AppController.configureDeleteAlert(alert)
+        XCTAssertEqual(
+            alert.buttons.map(\.title),
+            ["Cancel", "Delete"]
+        )
+        XCTAssertEqual(alert.buttons[0].keyEquivalent, "\r")
+        XCTAssertEqual(alert.buttons[1].keyEquivalent, "")
+    }
+
+    /// Timer expiry with an open delete-confirmation sheet
+    /// ends the sheet and closes the window instead of leaving
+    /// the dialog hanging on an invisible window.
+    func testExpiryWithOpenSheetClosesWindowAndSheet() {
+        let store = makeStore(now: { self.start })
+        let controller = AppController(store: store)
+        let sticky = store.addSticky(text: "Sheet open")
+        controller.openSticky(id: sticky.id)
+        let window = NSApp.windows.first {
+            $0.identifier?.rawValue == sticky.id.uuidString
+        }
+        XCTAssertNotNil(window)
+        guard let window = window else { return }
+
+        let sheet = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.beginSheet(sheet) { _ in }
+        XCTAssertNotNil(window.attachedSheet)
+
+        controller.setSelfDeleteTimer(id: sticky.id, duration: -60)
+        controller.checkExpiredStickies()
+
+        XCTAssertNil(store.sticky(withID: sticky.id))
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertFalse(window.isVisible)
+    }
 }
