@@ -16,8 +16,12 @@ Sticky42 is also available for Windows:
   with **Control-Option-V**.
 - Select text in any app, right-click, and choose
   **Services → Create Sticky42 Note** to turn the selection into a
-  sticky. You can assign that service its own shortcut in
-  System Settings → Keyboard → Keyboard Shortcuts → Services.
+  sticky. Tip: give that service its own shortcut in System
+  Settings → Keyboard → Keyboard Shortcuts → Services → Text →
+  **Create Sticky42 Note** — double-click “none”, then press a
+  shortcut, for example **Control-Option-S**. After that, select
+  text anywhere and press your shortcut: the sticky appears with
+  no menu and no copying.
 - Seven muted colors, plain text with clickable links
   (Command-click opens a link).
 - Pin a sticky to keep it always on top, even over full-screen apps.

@@ -292,8 +292,13 @@ struct OverviewView: View {
 
             Text("Select text in any app, then right-click and choose "
                 + "Services → Create Sticky42 Note to turn the selection "
-                + "into a sticky. You can also assign it a shortcut in "
-                + "System Settings → Keyboard → Keyboard Shortcuts → Services.")
+                + "into a sticky.\n\n"
+                + "Tip: give that service its own shortcut. Open System "
+                + "Settings → Keyboard → Keyboard Shortcuts → Services → "
+                + "Text → Create Sticky42 Note, double-click “none”, "
+                + "then press a shortcut, for example ⌃⌥S. After that, "
+                + "select text anywhere and press your shortcut — the "
+                + "sticky appears with no menu and no copying.")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
