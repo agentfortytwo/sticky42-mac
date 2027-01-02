@@ -105,6 +105,7 @@ struct StickyView: View {
     /// while a timer runs. The menu sets or changes the timer;
     /// "Timer off" appears only while one is active. When the
     /// timer runs out the sticky is deleted permanently.
+    @ViewBuilder
     private func timerMenu(for sticky: Sticky) -> some View {
         // Re-render every 30 seconds so the remaining time stays
         // current without any store change, but only while a
