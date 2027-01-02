@@ -163,8 +163,8 @@ final class ShortcutTests: XCTestCase {
 final class StickyModelTests: XCTestCase {
     func testTitleUsesFirstNonEmptyLine() {
         XCTAssertEqual(Sticky(text: "\n  Hello world  \nmore").title, "Hello world")
-        XCTAssertEqual(Sticky(text: "").title, "Empty sticky")
-        XCTAssertEqual(Sticky(text: "   \n").title, "Empty sticky")
+        XCTAssertEqual(Sticky(text: "").title, "(empty)")
+        XCTAssertEqual(Sticky(text: "   \n").title, "(empty)")
     }
 
     func testSevenColors() {
@@ -1212,6 +1212,8 @@ final class Build14SelfDeleteTimerTests: XCTestCase {
         XCTAssertEqual(Sticky.remainingTimeText(seconds: 30), "1 min")
         XCTAssertEqual(Sticky.remainingTimeText(seconds: 60 * 60), "1 h")
         XCTAssertEqual(Sticky.remainingTimeText(seconds: 2 * 60 * 60), "2 h")
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 23.5 * 60 * 60), "24 h")
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 0), "1 min")
         XCTAssertEqual(Sticky.remainingTimeText(seconds: 24 * 60 * 60), "1 d")
         XCTAssertEqual(
             Sticky.remainingTimeText(seconds: 3 * 24 * 60 * 60),

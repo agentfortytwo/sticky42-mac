@@ -344,6 +344,10 @@ struct OverviewView: View {
                     set: { controller.setLaunchAtLogin($0) }
                 )
             )
+
+            Text("All stickies stay locally on this Mac.")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 

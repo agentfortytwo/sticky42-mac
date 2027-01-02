@@ -186,7 +186,7 @@ struct Sticky: Codable, Identifiable, Equatable {
                 return String(trimmed.prefix(80))
             }
         }
-        return "Empty sticky"
+        return "(empty)"
     }
 }
 

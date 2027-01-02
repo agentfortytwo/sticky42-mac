@@ -342,20 +342,20 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         """
         Welcome to Sticky42!
 
-        Press Control-Option-N anywhere to create a new sticky.
-        Press Control-Option-V to turn your clipboard into a sticky.
-        Select text in any app, right-click, and choose Services, \
-        then Create Sticky42 Note.
-
-        The pin keeps a sticky always on top. The X only hides a \
-        sticky; the trash can deletes it. The clock sets a \
-        self-delete timer that deletes the sticky for good when \
-        the time is up. Command-click a link to open it.
-
-        Everything stays on this Mac: no account, no cloud, no \
-        tracking. Click the Sticky42 icon in the menu bar for a \
-        new sticky, right-click it for the menu with the overview, \
-        your shortcuts and all your stickies.
+        • Control-Option-N creates a new sticky anytime.
+        • Control-Option-V creates a sticky from the clipboard.
+        • Select text in any app, right-click, and choose \
+        Services, then Create Sticky42 Note.
+        • Just type text and links – Command-click a link \
+        to open it.
+        • The pin keeps a sticky always on top. The X only \
+        hides a sticky; deleting happens via the trash can or menu.
+        • The clock in the header sets a self-delete timer \
+        for tidy-up notes.
+        • Everything stays saved until you delete it, locally \
+        on this Mac: no account, no cloud, no tracking.
+        • Click the Sticky42 icon in the menu bar for a new \
+        sticky, right-click it for the menu and the overview.
         """
     }
 
