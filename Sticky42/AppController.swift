@@ -71,6 +71,10 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     /// leave an expired sticky behind for long).
     private var expiryTimer: Timer?
     private var expiryObservers: [NSObjectProtocol] = []
+    /// Stickies that currently have a delete-confirmation dialog
+    /// on screen. A second delete request for the same sticky
+    /// brings that dialog forward instead of stacking another.
+    private var openDeleteDialogIDs: Set<UUID> = []
 
     // MARK: - Launch
 
@@ -338,7 +342,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         keyCode == 36 || keyCode == 76 || keyCode == 53
     }
 
-    private static var welcomeText: String {
+    static var welcomeText: String {
         """
         Welcome to Sticky42!
 
@@ -351,9 +355,10 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         • The pin keeps a sticky always on top. The X only \
         hides a sticky; deleting happens via the trash can or menu.
         • The clock in the header sets a self-delete timer \
-        for tidy-up notes.
-        • Everything stays saved until you delete it, locally \
-        on this Mac: no account, no cloud, no tracking.
+        for tidy-up notes: when the time is up, the sticky is \
+        deleted permanently.
+        • Everything else stays saved until you delete it, \
+        locally on this Mac: no account, no cloud, no tracking.
         • Click the Sticky42 icon in the menu bar for a new \
         sticky, right-click it for the menu and the overview.
         """
@@ -629,6 +634,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     /// because windowShouldClose would otherwise turn the
     /// close back into a hide.
     func closeStickyWindow(id: UUID) {
+        openDeleteDialogIDs.remove(id)
         guard let window = stickyWindows[id] else { return }
         stickyWindows[id] = nil
         if let sheet = window.attachedSheet {
@@ -636,6 +642,12 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         }
         window.delegate = nil
         window.close()
+    }
+
+    /// True while this sticky already has a delete-confirmation
+    /// dialog on screen.
+    func isDeleteConfirmationOpen(for id: UUID) -> Bool {
+        openDeleteDialogIDs.contains(id)
     }
 
     /// Cancel is the first button of the delete dialog, so
@@ -655,8 +667,46 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             alert.buttons[0].cell as? NSButtonCell
     }
 
+    /// Return, keypad Enter and Escape cancel the delete
+    /// dialog, but only when the key event belongs to that
+    /// dialog's window. A Return typed in another sticky or
+    /// another alert is left alone.
+    static func handleDeleteAlertKeyDown(
+        _ event: NSEvent,
+        dialogWindow: NSWindow?,
+        cancel: () -> Void
+    ) -> NSEvent? {
+        guard quitAlertCancels(keyCode: event.keyCode),
+              let dialogWindow = dialogWindow,
+              eventBelongs(to: dialogWindow, event: event)
+        else {
+            return event
+        }
+        cancel()
+        return nil
+    }
+
+    /// Whether a key event was delivered to `dialogWindow`.
+    /// Real events carry `event.window`; synthetic events used
+    /// in tests may only carry the window number.
+    static func eventBelongs(
+        to dialogWindow: NSWindow,
+        event: NSEvent
+    ) -> Bool {
+        if let eventWindow = event.window {
+            return eventWindow === dialogWindow
+        }
+        return dialogWindow.windowNumber != 0
+            && event.windowNumber == dialogWindow.windowNumber
+    }
+
     func requestDelete(id: UUID) {
         guard store.sticky(withID: id) != nil else { return }
+        if openDeleteDialogIDs.contains(id) {
+            bringDeleteDialogToFront(id: id)
+            return
+        }
+
         let alert = NSAlert()
         Self.configureDeleteAlert(alert)
 
@@ -670,6 +720,7 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
 
         // Return, keypad Enter and Escape cancel, whatever key
         // equivalents AppKit assigns while laying out the alert.
+        // The monitor only consumes keys aimed at this dialog.
         var keyMonitor: Any?
         let removeMonitor = {
             if let keyMonitor = keyMonitor {
@@ -677,44 +728,69 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             }
             keyMonitor = nil
         }
+        let finishDialog = { [weak self] in
+            removeMonitor()
+            self?.openDeleteDialogIDs.remove(id)
+        }
+
+        openDeleteDialogIDs.insert(id)
 
         if let window = stickyWindows[id], window.isVisible {
             keyMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: .keyDown
             ) { [weak window] event in
-                guard Self.quitAlertCancels(keyCode: event.keyCode),
-                      let window = window,
-                      let sheet = window.attachedSheet else {
-                    return event
+                Self.handleDeleteAlertKeyDown(
+                    event,
+                    dialogWindow: window?.attachedSheet
+                ) {
+                    guard let window = window,
+                          let sheet = window.attachedSheet else {
+                        return
+                    }
+                    window.endSheet(
+                        sheet,
+                        returnCode: .alertFirstButtonReturn
+                    )
                 }
-                window.endSheet(
-                    sheet,
-                    returnCode: .alertFirstButtonReturn
-                )
-                return nil
             }
             alert.beginSheetModal(for: window) { response in
-                removeMonitor()
+                finishDialog()
                 if response == .alertSecondButtonReturn {
                     delete()
                 }
             }
         } else {
             NSApp.activate(ignoringOtherApps: true)
+            let dialogWindow = alert.window
             keyMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: .keyDown
-            ) { event in
-                guard Self.quitAlertCancels(keyCode: event.keyCode)
-                else { return event }
-                NSApp.stopModal(withCode: .alertFirstButtonReturn)
-                return nil
+            ) { [weak dialogWindow] event in
+                Self.handleDeleteAlertKeyDown(
+                    event,
+                    dialogWindow: dialogWindow
+                ) {
+                    NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                }
             }
             let response = alert.runModal()
-            removeMonitor()
+            finishDialog()
             if response == .alertSecondButtonReturn {
                 delete()
             }
         }
+    }
+
+    /// A second delete request for a sticky that already has a
+    /// confirmation dialog brings that dialog forward instead
+    /// of opening another one.
+    private func bringDeleteDialogToFront(id: UUID) {
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = stickyWindows[id], window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+            window.attachedSheet?.makeKeyAndOrderFront(nil)
+            return
+        }
+        NSApp.modalWindow?.makeKeyAndOrderFront(nil)
     }
 
     // MARK: - NSWindowDelegate
