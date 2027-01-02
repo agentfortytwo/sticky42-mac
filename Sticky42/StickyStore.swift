@@ -29,17 +29,34 @@ final class StickyStore: ObservableObject {
     private(set) var hasLaunchedBefore = false
 
     private let storage: Storage
+    /// Clock, injectable so timer tests do not wait or touch the
+    /// real notes.
+    private let now: () -> Date
     private var saveWorkItem: DispatchWorkItem?
     /// True when there are changes that have not been saved yet.
     /// Quitting only asks about unsaved changes when this is set.
     private(set) var hasUnsavedChanges = false
 
-    init(storage: Storage = Storage()) {
+    init(
+        storage: Storage = Storage(),
+        now: @escaping () -> Date = Date.init
+    ) {
         self.storage = storage
+        self.now = now
         var persistAfterQuarantine = false
+        var removedExpiredOnLoad = false
         switch storage.load() {
         case .loaded(let data):
-            stickies = data.stickies
+            // Self-delete timers survive a restart through the
+            // persisted expiry date; one that ran out while
+            // Sticky42 was not running deletes its sticky now,
+            // before any window opens for it.
+            let loadedAt = now()
+            stickies = data.stickies.filter {
+                !$0.isExpired(at: loadedAt)
+            }
+            removedExpiredOnLoad =
+                stickies.count != data.stickies.count
             settings = data.settings
             hasLaunchedBefore = data.hasLaunchedBefore
         case .freshStart:
@@ -75,6 +92,13 @@ final class StickyStore: ObservableObject {
                 + "will not save anything this time, so nothing is "
                 + "moved or overwritten. Please update Sticky42 to "
                 + "see your stickies again."
+        }
+        if removedExpiredOnLoad {
+            // Persist the deletion right away, so an expired
+            // sticky is gone from the file too and cannot come
+            // back if Sticky42 quits without any other change.
+            hasUnsavedChanges = true
+            performSave()
         }
         if persistAfterQuarantine {
             // Write the recovered state (empty list, current
@@ -140,6 +164,40 @@ final class StickyStore: ObservableObject {
     func delete(id: UUID) {
         stickies.removeAll { $0.id == id }
         scheduleSave()
+    }
+
+    /// Sets (or replaces) the self-delete timer: the sticky is
+    /// deleted permanently `duration` from now.
+    func setSelfDeleteTimer(id: UUID, duration: TimeInterval) {
+        mutate(id: id) { $0.expiresAt = now().addingTimeInterval(duration) }
+    }
+
+    /// Switches the self-delete timer off; the sticky stays.
+    func clearSelfDeleteTimer(id: UUID) {
+        mutate(id: id) { $0.expiresAt = nil }
+    }
+
+    /// The earliest pending expiry, for scheduling the check
+    /// that deletes stickies when their timer runs out.
+    var nextExpiry: Date? {
+        stickies.compactMap(\.expiresAt).min()
+    }
+
+    /// Deletes every sticky whose self-delete timer has run out
+    /// and returns their IDs, so the caller can close their
+    /// windows. Deletion is permanent; there is no undo, which
+    /// is the point of the cleanup timer.
+    @discardableResult
+    func deleteExpiredStickies(at date: Date? = nil) -> [UUID] {
+        let checkAt = date ?? now()
+        let expiredIDs = stickies
+            .filter { $0.isExpired(at: checkAt) }
+            .map(\.id)
+        guard !expiredIDs.isEmpty else { return [] }
+        let expired = Set(expiredIDs)
+        stickies.removeAll { expired.contains($0.id) }
+        scheduleSave()
+        return expiredIDs
     }
 
     func updateSettings(_ newSettings: AppSettings) {

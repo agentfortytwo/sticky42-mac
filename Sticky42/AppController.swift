@@ -66,6 +66,11 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     private var pendingWarnings: [String] = []
     private var isShowingWarningAlert = false
     private var layoutChangeObserver: NSObjectProtocol?
+    /// Fires when the next self-delete timer runs out (checked at
+    /// least once a minute, so sleep and clock changes cannot
+    /// leave an expired sticky behind for long).
+    private var expiryTimer: Timer?
+    private var expiryObservers: [NSObjectProtocol] = []
 
     // MARK: - Launch
 
@@ -111,7 +116,81 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             }
         }
 
+        // Timers that ran out while Sticky42 was not running
+        // already deleted their stickies in the store at load;
+        // from here the expiry check deletes stickies whose
+        // timer runs out while the app is running.
+        observeExpiryWakeAndClockChanges()
+        scheduleExpiryCheck()
+
         presentWarningsDirectly()
+    }
+
+    // MARK: - Self-delete timers
+
+    /// Sets or changes a sticky's self-delete timer, or switches
+    /// it off when `duration` is nil.
+    func setSelfDeleteTimer(id: UUID, duration: TimeInterval?) {
+        if let duration = duration {
+            store.setSelfDeleteTimer(id: id, duration: duration)
+        } else {
+            store.clearSelfDeleteTimer(id: id)
+        }
+        scheduleExpiryCheck()
+    }
+
+    /// Deletes stickies whose timer has run out, closes their
+    /// windows and persists the deletion immediately. Permanent,
+    /// with no undo: the timer is a cleanup aid.
+    func checkExpiredStickies() {
+        let removedIDs = store.deleteExpiredStickies()
+        for id in removedIDs {
+            stickyWindows[id]?.orderOut(nil)
+            stickyWindows[id] = nil
+        }
+        if !removedIDs.isEmpty {
+            store.saveNow()
+        }
+        scheduleExpiryCheck()
+    }
+
+    /// Arms the expiry check for the earliest pending timer,
+    /// at most a minute out so a sleeping Mac or a changed
+    /// system clock is picked up promptly after waking.
+    private func scheduleExpiryCheck() {
+        expiryTimer?.invalidate()
+        expiryTimer = nil
+        guard let nextExpiry = store.nextExpiry else { return }
+        let interval = min(
+            max(nextExpiry.timeIntervalSinceNow, 0.1),
+            60
+        )
+        expiryTimer = Timer.scheduledTimer(
+            withTimeInterval: interval,
+            repeats: false
+        ) { [weak self] _ in
+            self?.checkExpiredStickies()
+        }
+    }
+
+    /// Waking from sleep and system-clock changes can make a
+    /// timer overdue without the scheduled check having fired.
+    private func observeExpiryWakeAndClockChanges() {
+        let wake = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.checkExpiredStickies()
+        }
+        let clock = NotificationCenter.default.addObserver(
+            forName: .NSSystemClockDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.checkExpiredStickies()
+        }
+        expiryObservers = [wake, clock]
     }
 
     /// Warnings must not hide in the overview, which the user may
@@ -269,8 +348,9 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
         then Create Sticky42 Note.
 
         The pin keeps a sticky always on top. The X only hides a \
-        sticky; the trash can deletes it. Command-click a link to \
-        open it.
+        sticky; the trash can deletes it. The clock sets a \
+        self-delete timer that deletes the sticky for good when \
+        the time is up. Command-click a link to open it.
 
         Everything stays on this Mac: no account, no cloud, no \
         tracking. Click the Sticky42 icon in the menu bar for a \
@@ -345,6 +425,9 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             onDeleteRequest: { [weak self] in self?.requestDelete(id: id) },
             onColorChange: { [weak self] color in
                 self?.store.updateColor(id: id, color: color)
+            },
+            onSetSelfDeleteTimer: { [weak self] duration in
+                self?.setSelfDeleteTimer(id: id, duration: duration)
             },
             onShowAll: { [weak self] in self?.setAllVisible(true) },
             onHideAll: { [weak self] in self?.setAllVisible(false) },
@@ -553,7 +636,9 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
             guard let self = self else { return }
             self.stickyWindows[id]?.orderOut(nil)
             self.stickyWindows[id] = nil
+            // Deleting the sticky removes its timer with it.
             self.store.delete(id: id)
+            self.scheduleExpiryCheck()
         }
 
         if let window = stickyWindows[id], window.isVisible {
@@ -1007,6 +1092,12 @@ final class AppController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     deinit {
+        expiryTimer?.invalidate()
+        for observer in expiryObservers {
+            NSWorkspace.shared.notificationCenter
+                .removeObserver(observer)
+            NotificationCenter.default.removeObserver(observer)
+        }
         if let layoutChangeObserver = layoutChangeObserver {
             DistributedNotificationCenter.default()
                 .removeObserver(layoutChangeObserver)

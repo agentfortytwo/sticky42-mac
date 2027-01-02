@@ -194,9 +194,31 @@ struct OverviewView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(sticky.title)
                             .lineLimit(1)
-                        Text(sticky.isVisible ? "Visible" : "Hidden")
+                        // Re-render every 30 seconds so a running
+                        // self-delete timer's remaining time stays
+                        // current while the overview is open.
+                        TimelineView(
+                            .periodic(from: .now, by: 30)
+                        ) { context in
+                            HStack(spacing: 8) {
+                                Text(sticky.isVisible
+                                    ? "Visible" : "Hidden")
+                                if let remaining = sticky
+                                    .remainingTimeText(at: context.date) {
+                                    Label(
+                                        remaining,
+                                        systemImage: "timer"
+                                    )
+                                    .help(
+                                        "Self-delete timer: this "
+                                            + "sticky is deleted in "
+                                            + "\(remaining)"
+                                    )
+                                }
+                            }
                             .font(.caption)
                             .foregroundColor(.secondary)
+                        }
                     }
 
                     Spacer()

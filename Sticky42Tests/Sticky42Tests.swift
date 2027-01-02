@@ -1170,3 +1170,231 @@ final class Build11CleanupTests: XCTestCase {
         )
     }
 }
+
+
+final class Build14SelfDeleteTimerTests: XCTestCase {
+    private var directory: URL!
+    /// Fixed clock: timer tests never wait and never touch the
+    /// real notes.
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeStore(now: @escaping () -> Date) -> StickyStore {
+        StickyStore(storage: Storage(directory: directory), now: now)
+    }
+
+    func testTimerOptionsAndLabels() {
+        XCTAssertEqual(
+            SelfDeleteTimerOption.allCases.map(\.displayName),
+            ["10 minutes", "30 minutes", "1 hour", "1 day", "1 week"]
+        )
+        XCTAssertEqual(
+            SelfDeleteTimerOption.allCases.map(\.duration),
+            [600, 1800, 3600, 86400, 604800]
+        )
+    }
+
+    func testRemainingTimeText() {
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 10 * 60), "10 min")
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 24 * 60), "24 min")
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 30), "1 min")
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 60 * 60), "1 h")
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 2 * 60 * 60), "2 h")
+        XCTAssertEqual(Sticky.remainingTimeText(seconds: 24 * 60 * 60), "1 d")
+        XCTAssertEqual(
+            Sticky.remainingTimeText(seconds: 3 * 24 * 60 * 60),
+            "3 d"
+        )
+        XCTAssertEqual(
+            Sticky.remainingTimeText(seconds: 7 * 24 * 60 * 60),
+            "7 d"
+        )
+        XCTAssertNil(Sticky(text: "No timer").remainingTimeText(at: start))
+    }
+
+    /// Setting a timer persists the expiry date in the store
+    /// file, so it survives a restart.
+    func testSetTimerPersistsAcrossReload() {
+        let store = makeStore(now: { self.start })
+        let sticky = store.addSticky(text: "Temporary")
+        store.setSelfDeleteTimer(id: sticky.id, duration: 30 * 60)
+        XCTAssertEqual(
+            store.sticky(withID: sticky.id)?.expiresAt,
+            start.addingTimeInterval(30 * 60)
+        )
+        XCTAssertEqual(
+            store.nextExpiry,
+            start.addingTimeInterval(30 * 60)
+        )
+        XCTAssertTrue(store.saveNow())
+
+        let reloaded = makeStore(now: { self.start })
+        XCTAssertEqual(
+            reloaded.sticky(withID: sticky.id)?.expiresAt,
+            start.addingTimeInterval(30 * 60)
+        )
+        XCTAssertEqual(
+            reloaded.sticky(withID: sticky.id)?
+                .remainingTimeText(at: start),
+            "30 min"
+        )
+    }
+
+    /// When the timer runs out while the app is running, only
+    /// the expired sticky is deleted.
+    func testExpiryDeletesOnlyExpiredStickies() {
+        var current = start
+        let store = makeStore(now: { current })
+        let expiring = store.addSticky(text: "Expiring")
+        let staying = store.addSticky(text: "Staying")
+        let noTimer = store.addSticky(text: "No timer")
+        store.setSelfDeleteTimer(id: expiring.id, duration: 10 * 60)
+        store.setSelfDeleteTimer(id: staying.id, duration: 60 * 60)
+
+        current = start.addingTimeInterval(10 * 60)
+        let removed = store.deleteExpiredStickies()
+        XCTAssertEqual(removed, [expiring.id])
+        XCTAssertNil(store.sticky(withID: expiring.id))
+        XCTAssertNotNil(store.sticky(withID: staying.id))
+        XCTAssertNotNil(store.sticky(withID: noTimer.id))
+
+        // A second check at the same time removes nothing more.
+        XCTAssertEqual(store.deleteExpiredStickies(), [])
+    }
+
+    /// A timer that ran out while Sticky42 was not running
+    /// deletes its sticky at load, and the deletion is written
+    /// back immediately.
+    func testExpiredOnLoadIsDeletedAndPersisted() throws {
+        var data = StoreData.empty
+        data.hasLaunchedBefore = true
+        data.stickies = [
+            Sticky(
+                text: "Expired while away",
+                expiresAt: start.addingTimeInterval(-60)
+            ),
+            Sticky(
+                text: "Still running",
+                expiresAt: start.addingTimeInterval(60 * 60)
+            ),
+            Sticky(text: "No timer"),
+        ]
+        let storage = Storage(directory: directory)
+        XCTAssertTrue(storage.save(data))
+
+        let store = makeStore(now: { self.start })
+        XCTAssertEqual(
+            store.stickies.map(\.text),
+            ["Still running", "No timer"]
+        )
+
+        // Quit without any other change: the expired sticky must
+        // stay gone from the file.
+        XCTAssertTrue(store.saveNow())
+        let reloaded = makeStore(now: { self.start })
+        XCTAssertEqual(
+            reloaded.stickies.map(\.text),
+            ["Still running", "No timer"]
+        )
+    }
+
+    /// The timer can be changed and switched off any time; after
+    /// switching off, the old expiry deletes nothing.
+    func testChangeAndCancelTimer() {
+        var current = start
+        let store = makeStore(now: { current })
+        let sticky = store.addSticky(text: "Changeable")
+        store.setSelfDeleteTimer(id: sticky.id, duration: 10 * 60)
+        store.setSelfDeleteTimer(id: sticky.id, duration: 24 * 60 * 60)
+        XCTAssertEqual(
+            store.sticky(withID: sticky.id)?.expiresAt,
+            start.addingTimeInterval(24 * 60 * 60)
+        )
+
+        store.clearSelfDeleteTimer(id: sticky.id)
+        XCTAssertNil(store.sticky(withID: sticky.id)?.expiresAt)
+        XCTAssertNil(store.nextExpiry)
+
+        current = start.addingTimeInterval(8 * 24 * 60 * 60)
+        XCTAssertEqual(store.deleteExpiredStickies(), [])
+        XCTAssertNotNil(store.sticky(withID: sticky.id))
+    }
+
+    /// Deleting a sticky by hand removes its timer with it.
+    func testManualDeleteRemovesTimer() {
+        let store = makeStore(now: { self.start })
+        let sticky = store.addSticky(text: "Delete me")
+        store.setSelfDeleteTimer(id: sticky.id, duration: 10 * 60)
+        XCTAssertNotNil(store.nextExpiry)
+
+        store.delete(id: sticky.id)
+        XCTAssertNil(store.nextExpiry)
+        XCTAssertTrue(store.stickies.isEmpty)
+    }
+
+    /// Format version 2: a version 1 file (no `expiresAt` field)
+    /// still loads, and new saves write version 2 so an older
+    /// Sticky42 blocks saving instead of dropping timers.
+    func testVersion1FileLoadsAndVersion2IsWritten() throws {
+        XCTAssertEqual(StoreData.currentVersion, 2)
+        var data = StoreData.empty
+        data.version = 1
+        data.hasLaunchedBefore = true
+        data.stickies = [Sticky(text: "From version 1")]
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(data)
+        XCTAssertFalse(
+            String(decoding: encoded, as: UTF8.self)
+                .contains("expiresAt")
+        )
+        let storage = Storage(directory: directory)
+        try encoded.write(to: storage.fileURL)
+
+        let store = makeStore(now: { self.start })
+        XCTAssertEqual(store.stickies.map(\.text), ["From version 1"])
+        XCTAssertNil(store.stickies.first?.expiresAt)
+
+        store.addSticky(text: "New")
+        XCTAssertTrue(store.saveNow())
+        guard case .loaded(let loaded) =
+            Storage(directory: directory).load() else {
+            XCTFail("Expected loaded store")
+            return
+        }
+        XCTAssertEqual(loaded.version, 2)
+    }
+
+    /// The controller's expiry check closes the expired
+    /// sticky's window and deletes the sticky permanently.
+    func testControllerExpiryCheckClosesWindow() {
+        let store = makeStore(now: { self.start })
+        let controller = AppController(store: store)
+        let sticky = store.addSticky(text: "Window closes")
+        controller.openSticky(id: sticky.id)
+        let window = NSApp.windows.first {
+            $0.identifier?.rawValue == sticky.id.uuidString
+        }
+        XCTAssertNotNil(window)
+        XCTAssertTrue(window?.isVisible ?? false)
+
+        // Already overdue, as after waking from sleep.
+        controller.setSelfDeleteTimer(id: sticky.id, duration: -60)
+        controller.checkExpiredStickies()
+
+        XCTAssertNil(store.sticky(withID: sticky.id))
+        XCTAssertFalse(window?.isVisible ?? true)
+    }
+}

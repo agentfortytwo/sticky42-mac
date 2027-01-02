@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The content of one sticky window: a colored header with pin,
-/// trash, menu and hide buttons above the plain-text editor.
+/// self-delete timer, trash, menu and hide buttons above the
+/// plain-text editor.
 struct StickyView: View {
     @ObservedObject var store: StickyStore
     let stickyID: UUID
@@ -10,6 +11,9 @@ struct StickyView: View {
     var onHide: () -> Void
     var onDeleteRequest: () -> Void
     var onColorChange: (StickyColor) -> Void
+    /// Sets the self-delete timer to the given duration, or
+    /// switches it off when nil.
+    var onSetSelfDeleteTimer: (TimeInterval?) -> Void
     var onShowAll: () -> Void
     var onHideAll: () -> Void
     var onShowOverview: () -> Void
@@ -47,6 +51,8 @@ struct StickyView: View {
                 : "Pin (always on top)")
 
             Spacer()
+
+            timerMenu(for: sticky)
 
             Button(action: onDeleteRequest) {
                 Image(systemName: "trash")
@@ -90,6 +96,49 @@ struct StickyView: View {
         .padding(.horizontal, 10)
         .frame(height: 30)
         .background(color(sticky.color.headerRGB))
+    }
+
+    /// Clock button with the compact remaining time next to it
+    /// while a timer runs. The menu sets or changes the timer;
+    /// "Timer off" appears only while one is active. When the
+    /// timer runs out the sticky is deleted permanently.
+    private func timerMenu(for sticky: Sticky) -> some View {
+        // Re-render every 30 seconds so the remaining time stays
+        // current without any store change.
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let remaining = sticky.remainingTimeText(at: context.date)
+            Menu {
+                Section("Delete this sticky in") {
+                    ForEach(SelfDeleteTimerOption.allCases) { option in
+                        Button(option.displayName) {
+                            onSetSelfDeleteTimer(option.duration)
+                        }
+                    }
+                }
+                if sticky.expiresAt != nil {
+                    Divider()
+                    Button("Timer off") {
+                        onSetSelfDeleteTimer(nil)
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "timer")
+                        .opacity(sticky.expiresAt == nil ? 0.35 : 1.0)
+                    if let remaining = remaining {
+                        Text(remaining)
+                            .font(.caption)
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(remaining.map {
+                "Self-delete timer: this sticky is deleted in \($0). "
+                    + "Click to change it or switch it off."
+            } ?? "Set a self-delete timer: the sticky is deleted "
+                + "permanently when the time is up")
+        }
     }
 
     private func color(

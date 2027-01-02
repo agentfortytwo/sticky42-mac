@@ -26,6 +26,11 @@ Sticky42 is also available for Windows:
   (Command-click opens a link).
 - Pin a sticky to keep it always on top, even over full-screen apps.
 - The X only hides a sticky; deletion is explicit and asks first.
+- The clock in a sticky's header sets a self-delete timer
+  (10 minutes to 1 week): when the time is up, the sticky is
+  deleted permanently, even if Sticky42 was not running in
+  between. The remaining time shows in the header and the
+  overview, and the timer can be changed or switched off any time.
 - Hide all / show all, an overview with search, and stickies that
   remember their position, size, color and pin state across restarts.
 - Lives in the menu bar (left click: new sticky, right click:

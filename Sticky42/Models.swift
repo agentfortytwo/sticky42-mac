@@ -54,6 +54,39 @@ struct StickyFrame: Codable, Equatable {
     static let defaultSize = (width: 280.0, height: 240.0)
 }
 
+/// The choices in a sticky's self-delete timer menu. A timer is
+/// a cleanup aid: when it runs out the sticky is deleted for
+/// good, not hidden.
+enum SelfDeleteTimerOption: String, CaseIterable, Identifiable {
+    case tenMinutes
+    case thirtyMinutes
+    case oneHour
+    case oneDay
+    case oneWeek
+
+    var id: String { rawValue }
+
+    var duration: TimeInterval {
+        switch self {
+        case .tenMinutes: return 10 * 60
+        case .thirtyMinutes: return 30 * 60
+        case .oneHour: return 60 * 60
+        case .oneDay: return 24 * 60 * 60
+        case .oneWeek: return 7 * 24 * 60 * 60
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .tenMinutes: return "10 minutes"
+        case .thirtyMinutes: return "30 minutes"
+        case .oneHour: return "1 hour"
+        case .oneDay: return "1 day"
+        case .oneWeek: return "1 week"
+        }
+    }
+}
+
 struct Sticky: Codable, Identifiable, Equatable {
     var id: UUID
     var text: String
@@ -63,6 +96,11 @@ struct Sticky: Codable, Identifiable, Equatable {
     var frame: StickyFrame?
     var createdAt: Date
     var modifiedAt: Date
+    /// When the self-delete timer runs out and this sticky is
+    /// deleted permanently; nil means no timer. Optional, so
+    /// store files from before timers existed (format version 1)
+    /// still decode.
+    var expiresAt: Date?
 
     init(
         id: UUID = UUID(),
@@ -72,7 +110,8 @@ struct Sticky: Codable, Identifiable, Equatable {
         isVisible: Bool = true,
         frame: StickyFrame? = nil,
         createdAt: Date = Date(),
-        modifiedAt: Date = Date()
+        modifiedAt: Date = Date(),
+        expiresAt: Date? = nil
     ) {
         self.id = id
         self.text = text
@@ -82,6 +121,34 @@ struct Sticky: Codable, Identifiable, Equatable {
         self.frame = frame
         self.createdAt = createdAt
         self.modifiedAt = modifiedAt
+        self.expiresAt = expiresAt
+    }
+
+    /// True when a self-delete timer is set and has run out.
+    func isExpired(at now: Date) -> Bool {
+        guard let expiresAt = expiresAt else { return false }
+        return expiresAt <= now
+    }
+
+    /// Compact remaining time for the header and the overview,
+    /// such as "24 min", "2 h" or "3 d"; nil without a timer.
+    /// Rounded up, so a fresh 10-minute timer reads "10 min"
+    /// and the last minute still reads "1 min".
+    func remainingTimeText(at now: Date) -> String? {
+        guard let expiresAt = expiresAt else { return nil }
+        return Self.remainingTimeText(
+            seconds: expiresAt.timeIntervalSince(now)
+        )
+    }
+
+    static func remainingTimeText(seconds: TimeInterval) -> String {
+        if seconds < 60 * 60 {
+            return "\(max(1, Int(ceil(seconds / 60)))) min"
+        }
+        if seconds < 24 * 60 * 60 {
+            return "\(Int(ceil(seconds / (60 * 60)))) h"
+        }
+        return "\(Int(ceil(seconds / (24 * 60 * 60)))) d"
     }
 
     /// First non-empty line, used as the title in the overview.
@@ -273,7 +340,13 @@ struct StoreData: Codable, Equatable {
     var settings: AppSettings
     var hasLaunchedBefore: Bool
 
-    static let currentVersion = 1
+    /// Version 2 adds the optional `expiresAt` self-delete timer
+    /// to each sticky. The field itself would decode in older
+    /// builds too, but they would ignore it and keep (and re-save)
+    /// stickies whose timer ran out — so the version bump makes
+    /// an older Sticky42 block saving and leave the file
+    /// untouched instead of silently dropping timers.
+    static let currentVersion = 2
 
     static let empty = StoreData(
         version: currentVersion,
