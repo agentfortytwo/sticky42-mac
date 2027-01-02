@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Sticky42
 
@@ -871,9 +872,9 @@ final class Build9ReviewTests: XCTestCase {
         )
     }
 
-    /// Quit dialog: Escape cancels via key equivalent, Return
-    /// cancels via the default button cell, Quit Anyway has no
-    /// key equivalent.
+    /// Quit dialog: Cancel is the first button and carries
+    /// Return. Return, keypad Enter and Escape cancel via the
+    /// key monitor; Quit Anyway has no key equivalent.
     func testQuitAlertCancelIsSafeDefault() {
         let alert = NSAlert()
         alert.addButton(withTitle: "Cancel")
@@ -1533,5 +1534,343 @@ final class Build14SelfDeleteTimerTests: XCTestCase {
         XCTAssertNil(store.sticky(withID: sticky.id))
         XCTAssertNil(window.attachedSheet)
         XCTAssertFalse(window.isVisible)
+    }
+}
+
+
+final class Build18ReviewTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeStore() -> StickyStore {
+        StickyStore(storage: Storage(directory: directory))
+    }
+
+    private func stickyWindow(for id: UUID) -> NSWindow? {
+        NSApp.windows.first {
+            $0.identifier?.rawValue == id.uuidString
+        }
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 2,
+        _ condition: () -> Bool
+    ) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.current.run(
+                mode: .default,
+                before: Date().addingTimeInterval(0.02)
+            )
+        }
+    }
+
+    private func keyEvent(
+        keyCode: UInt16,
+        characters: String,
+        window: NSWindow
+    ) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+    }
+
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 140),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        return window
+    }
+
+    /// A Return aimed at another window is not consumed and
+    /// does not cancel the delete dialog. The old app-wide
+    /// monitor failed this: it only looked at the key code.
+    func testDeleteAlertIgnoresReturnInAnotherWindow() {
+        let dialog = makeWindow()
+        let other = makeWindow()
+        defer {
+            dialog.close()
+            other.close()
+        }
+
+        var cancelled = false
+        let foreignReturn = keyEvent(
+            keyCode: 36,
+            characters: "\r",
+            window: other
+        )
+        let passedThrough = AppController.handleDeleteAlertKeyDown(
+            foreignReturn,
+            dialogWindow: dialog
+        ) {
+            cancelled = true
+        }
+        XCTAssertNotNil(
+            passedThrough,
+            "Return in another window must reach that window"
+        )
+        XCTAssertFalse(cancelled)
+
+        let foreignEscape = keyEvent(
+            keyCode: 53,
+            characters: "\u{1b}",
+            window: other
+        )
+        XCTAssertNotNil(
+            AppController.handleDeleteAlertKeyDown(
+                foreignEscape,
+                dialogWindow: dialog
+            ) {
+                cancelled = true
+            }
+        )
+        XCTAssertFalse(cancelled)
+    }
+
+    /// Return and Escape on the delete dialog itself still
+    /// cancel, including keypad Enter.
+    func testDeleteAlertCancelsOnItsOwnReturnAndEscape() {
+        let dialog = makeWindow()
+        defer { dialog.close() }
+
+        for (keyCode, characters) in [
+            (UInt16(36), "\r"),
+            (UInt16(76), "\r"),
+            (UInt16(53), "\u{1b}"),
+        ] {
+            var cancelled = false
+            let event = keyEvent(
+                keyCode: keyCode,
+                characters: characters,
+                window: dialog
+            )
+            let result = AppController.handleDeleteAlertKeyDown(
+                event,
+                dialogWindow: dialog
+            ) {
+                cancelled = true
+            }
+            XCTAssertNil(result)
+            XCTAssertTrue(cancelled)
+        }
+
+        var cancelled = false
+        let otherKey = keyEvent(
+            keyCode: 0,
+            characters: "a",
+            window: dialog
+        )
+        XCTAssertNotNil(
+            AppController.handleDeleteAlertKeyDown(
+                otherKey,
+                dialogWindow: dialog
+            ) {
+                cancelled = true
+            }
+        )
+        XCTAssertFalse(cancelled)
+    }
+
+    /// With a delete sheet open, a Return posted to another
+    /// sticky must not dismiss the sheet. The old monitor
+    /// swallowed that Return and closed the dialog.
+    func testOpenDeleteSheetIgnoresReturnInAnotherSticky() {
+        let store = makeStore()
+        let controller = AppController(store: store)
+        let deleting = store.addSticky(text: "Keep me")
+        let other = store.addSticky(text: "Typing")
+        controller.openSticky(id: deleting.id)
+        controller.openSticky(id: other.id)
+
+        guard let deletingWindow = stickyWindow(for: deleting.id),
+              let otherWindow = stickyWindow(for: other.id) else {
+            XCTFail("Expected both sticky windows")
+            return
+        }
+
+        controller.requestDelete(id: deleting.id)
+        waitUntil { deletingWindow.attachedSheet != nil }
+        XCTAssertNotNil(deletingWindow.attachedSheet)
+        XCTAssertTrue(
+            controller.isDeleteConfirmationOpen(for: deleting.id)
+        )
+
+        otherWindow.makeKeyAndOrderFront(nil)
+        let foreignReturn = keyEvent(
+            keyCode: 36,
+            characters: "\r",
+            window: otherWindow
+        )
+        NSApp.sendEvent(foreignReturn)
+        waitUntil(timeout: 0.3) { false }
+
+        XCTAssertNotNil(
+            deletingWindow.attachedSheet,
+            "Return in another sticky must not close the delete sheet"
+        )
+        XCTAssertNotNil(store.sticky(withID: deleting.id))
+
+        if let sheet = deletingWindow.attachedSheet {
+            let dialogReturn = keyEvent(
+                keyCode: 36,
+                characters: "\r",
+                window: sheet
+            )
+            NSApp.sendEvent(dialogReturn)
+            waitUntil { deletingWindow.attachedSheet == nil }
+        }
+        XCTAssertNil(deletingWindow.attachedSheet)
+        XCTAssertNotNil(
+            store.sticky(withID: deleting.id),
+            "Return on the dialog cancels instead of deleting"
+        )
+        XCTAssertFalse(
+            controller.isDeleteConfirmationOpen(for: deleting.id)
+        )
+
+        controller.closeStickyWindow(id: deleting.id)
+        controller.closeStickyWindow(id: other.id)
+    }
+
+    /// Asking to delete the same sticky twice, from the note
+    /// and again as the overview would, leaves one dialog.
+    func testSecondDeleteRequestKeepsOneDialog() {
+        let store = makeStore()
+        let controller = AppController(store: store)
+        let sticky = store.addSticky(text: "Delete once")
+        controller.openSticky(id: sticky.id)
+        guard let window = stickyWindow(for: sticky.id) else {
+            XCTFail("Expected sticky window")
+            return
+        }
+
+        controller.requestDelete(id: sticky.id)
+        waitUntil { window.attachedSheet != nil }
+        let firstSheet = window.attachedSheet
+        XCTAssertNotNil(firstSheet)
+        XCTAssertTrue(
+            controller.isDeleteConfirmationOpen(for: sticky.id)
+        )
+
+        controller.requestDelete(id: sticky.id)
+        waitUntil(timeout: 0.3) { false }
+
+        XCTAssertTrue(
+            controller.isDeleteConfirmationOpen(for: sticky.id)
+        )
+        XCTAssertTrue(window.attachedSheet === firstSheet)
+        let sheets = NSApp.windows.filter(\.isSheet)
+        XCTAssertEqual(
+            sheets.count,
+            1,
+            "A second delete request must not stack another dialog"
+        )
+
+        if let sheet = window.attachedSheet {
+            window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+            waitUntil {
+                window.attachedSheet == nil
+                    && !controller.isDeleteConfirmationOpen(
+                        for: sticky.id
+                    )
+            }
+        }
+        XCTAssertNotNil(store.sticky(withID: sticky.id))
+        controller.closeStickyWindow(id: sticky.id)
+    }
+
+    /// The welcome sticky must say that a timer deletes the
+    /// note permanently, so "everything stays saved" is not
+    /// read as covering timer expiry.
+    func testWelcomeTextSaysTimerDeletesPermanently() {
+        let text = AppController.welcomeText
+        XCTAssertTrue(
+            text.localizedCaseInsensitiveContains("self-delete timer")
+        )
+        XCTAssertTrue(
+            text.localizedCaseInsensitiveContains("deleted permanently")
+        )
+        XCTAssertTrue(
+            text.localizedCaseInsensitiveContains(
+                "Everything else stays saved until you delete it"
+            )
+        )
+    }
+
+    /// At the 200 pt minimum width the header still fits when
+    /// the clock shows a remaining-time label.
+    func testHeaderFitsMinimumWidthWithTimerLabel() {
+        let store = makeStore()
+        let sticky = store.addSticky(text: "Narrow")
+        store.setSelfDeleteTimer(id: sticky.id, duration: 59 * 60)
+        XCTAssertEqual(
+            store.sticky(withID: sticky.id)?
+                .remainingTimeText(at: Date()),
+            "59 min"
+        )
+
+        let view = StickyView(
+            store: store,
+            stickyID: sticky.id,
+            focusOnAppear: false,
+            onTogglePin: {},
+            onHide: {},
+            onDeleteRequest: {},
+            onColorChange: { _ in },
+            onSetSelfDeleteTimer: { _ in },
+            onShowAll: {},
+            onHideAll: {},
+            onShowOverview: {}
+        )
+        .frame(width: 200, height: 140)
+
+        let hosting = NSHostingView(rootView: view)
+        hosting.frame = NSRect(x: 0, y: 0, width: 200, height: 140)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 140),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.setContentSize(NSSize(width: 200, height: 140))
+        window.orderFrontRegardless()
+        hosting.layoutSubtreeIfNeeded()
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(hosting.bounds.width, 200, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(
+            hosting.fittingSize.width,
+            200.5,
+            "Header with remaining-time label must fit 200 pt"
+        )
+        window.close()
     }
 }

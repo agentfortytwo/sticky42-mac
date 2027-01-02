@@ -41,25 +41,27 @@ struct StickyView: View {
     }
 
     private func header(for sticky: Sticky) -> some View {
-        // 8 pt spacing keeps the header uncrowded at the
-        // 200 pt minimum width even with a remaining-time
-        // label next to the clock.
-        HStack(spacing: 8) {
+        // Tight spacing and a shrinkable remaining-time label
+        // keep pin, clock, trash, menu and hide on one line at
+        // the 200 pt minimum width.
+        HStack(spacing: 6) {
             Button(action: onTogglePin) {
                 Image(systemName: sticky.isPinned ? "pin.fill" : "pin")
                     .opacity(sticky.isPinned ? 1.0 : 0.35)
             }
+            .fixedSize()
             .help(sticky.isPinned
                 ? "Unpin (no longer always on top)"
                 : "Pin (always on top)")
 
-            Spacer()
+            Spacer(minLength: 4)
 
             timerMenu(for: sticky)
 
             Button(action: onDeleteRequest) {
                 Image(systemName: "trash")
             }
+            .fixedSize()
             .help("Delete this sticky")
 
             Menu {
@@ -92,6 +94,7 @@ struct StickyView: View {
             Button(action: onHide) {
                 Image(systemName: "xmark")
             }
+            .fixedSize()
             .help("Hide this sticky (it is not deleted)")
         }
         .buttonStyle(.plain)
@@ -147,14 +150,17 @@ struct StickyView: View {
                 HStack(spacing: 3) {
                     Image(systemName: "timer")
                         .opacity(sticky.expiresAt == nil ? 0.35 : 1.0)
+                        .fixedSize()
                     if let remaining = remaining {
                         Text(remaining)
                             .font(.caption)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .allowsTightening(true)
                     }
                 }
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
             .help(remaining.map {
                 "Self-delete timer: this sticky is deleted in \($0). "
                     + "Click to change it or switch it off."
